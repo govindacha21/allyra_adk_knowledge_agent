@@ -1,0 +1,30 @@
+# Environment
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets - NEVER commit these
+service-account-key.json
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# Build
+dist/
+build/
+*.egg-info/

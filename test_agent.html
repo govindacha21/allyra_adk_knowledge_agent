@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Tester - Knowledge Agent</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            gap: 20px;
+            height: calc(100vh - 40px);
+        }
+
+        .sidebar {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            overflow-y: auto;
+        }
+
+        .main-panel {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            display: flex;
+            flex-direction: column;
+        }
+
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 24px;
+        }
+
+        h2 {
+            color: #555;
+            font-size: 18px;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 8px;
+        }
+
+        .session-info {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+
+        .session-info label {
+            display: block;
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 5px;
+        }
+
+        .session-info input {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            margin-bottom: 10px;
+        }
+
+        .btn {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s;
+            width: 100%;
+            margin-bottom: 10px;
+        }
+
+        .btn:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        .btn-secondary {
+            background: #6c757d;
+        }
+
+        .btn-secondary:hover {
+            background: #5a6268;
+        }
+
+        .tools-list {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        .tool-item {
+            padding: 12px;
+            margin-bottom: 8px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: 2px solid transparent;
+        }
+
+        .tool-item:hover {
+            background: #e9ecef;
+            border-color: #667eea;
+        }
+
+        .tool-item.selected {
+            background: #667eea;
+            color: white;
+            border-color: #5568d3;
+        }
+
+        .tool-item h3 {
+            font-size: 14px;
+            margin-bottom: 4px;
+        }
+
+        .tool-item p {
+            font-size: 12px;
+            opacity: 0.8;
+            line-height: 1.4;
+        }
+
+        .chat-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        .chat-messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+
+        .message {
+            margin-bottom: 15px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .message.user {
+            align-items: flex-end;
+        }
+
+        .message.agent {
+            align-items: flex-start;
+        }
+
+        .message-bubble {
+            max-width: 70%;
+            padding: 12px 16px;
+            border-radius: 12px;
+            word-wrap: break-word;
+        }
+
+        .message.user .message-bubble {
+            background: #667eea;
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .message.agent .message-bubble {
+            background: white;
+            color: #333;
+            border: 1px solid #ddd;
+            border-bottom-left-radius: 4px;
+        }
+
+        .message-time {
+            font-size: 11px;
+            color: #999;
+            margin-top: 4px;
+            padding: 0 4px;
+        }
+
+        .chat-input-container {
+            display: flex;
+            gap: 10px;
+        }
+
+        .chat-input {
+            flex: 1;
+            padding: 12px;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            font-size: 14px;
+            resize: none;
+            font-family: inherit;
+        }
+
+        .chat-input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .send-btn {
+            padding: 12px 30px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: all 0.3s;
+        }
+
+        .send-btn:hover:not(:disabled) {
+            background: #5568d3;
+        }
+
+        .send-btn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+
+        .status {
+            padding: 10px;
+            border-radius: 6px;
+            margin-bottom: 15px;
+            font-size: 13px;
+        }
+
+        .status.loading {
+            background: #fff3cd;
+            color: #856404;
+        }
+
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .selected-tool-badge {
+            display: inline-block;
+            background: #667eea;
+            color: white;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            margin-left: 8px;
+        }
+
+        .clear-btn {
+            background: #dc3545;
+            margin-top: 10px;
+        }
+
+        .clear-btn:hover {
+            background: #c82333;
+        }
+
+        @media (max-width: 768px) {
+            .container {
+                grid-template-columns: 1fr;
+                height: auto;
+            }
+
+            .sidebar {
+                max-height: 300px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Sidebar -->
+        <div class="sidebar">
+            <h1>🔧 Agent Tester</h1>
+            
+            <div class="session-info">
+                <label>User ID</label>
+                <input type="text" id="userId" placeholder="Auto-generated" readonly>
+                <label>Session ID</label>
+                <input type="text" id="sessionId" placeholder="Auto-generated" readonly>
+                <button class="btn btn-secondary" onclick="generateNewSession()">New Session</button>
+            </div>
+
+            <h2>Available Tools</h2>
+            <div id="toolsList" class="tools-list">
+                <div style="text-align: center; padding: 20px; color: #999;">
+                    Loading tools...
+                </div>
+            </div>
+
+            <button class="btn clear-btn" onclick="clearChat()">Clear Chat</button>
+        </div>
+
+        <!-- Main Chat Panel -->
+        <div class="main-panel">
+            <div class="chat-container">
+                <div id="status"></div>
+                <div id="chatMessages" class="chat-messages">
+                    <div class="message agent">
+                        <div class="message-bubble">
+                            👋 Hello! I'm your AI assistant. I can help you with various tasks using different tools. 
+                            Select a tool from the sidebar or just ask me anything!
+                        </div>
+                        <div class="message-time">System</div>
+                    </div>
+                </div>
+                <div class="chat-input-container">
+                    <textarea 
+                        id="messageInput" 
+                        class="chat-input" 
+                        placeholder="Type your message here... (Press Enter to send, Shift+Enter for new line)"
+                        rows="3"
+                    ></textarea>
+                    <button class="send-btn" id="sendBtn" onclick="sendMessage()">Send</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'http://127.0.0.1:8000';
+        let selectedTool = null;
+        let userId = generateUUID();
+        let sessionId = generateUUID();
+
+        // Initialize
+        document.getElementById('userId').value = userId;
+        document.getElementById('sessionId').value = sessionId;
+        loadTools();
+
+        // Generate UUID
+        function generateUUID() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+                const r = Math.random() * 16 | 0;
+                const v = c == 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+
+        // Generate new session
+        function generateNewSession() {
+            userId = generateUUID();
+            sessionId = generateUUID();
+            document.getElementById('userId').value = userId;
+            document.getElementById('sessionId').value = sessionId;
+            clearChat();
+            showStatus('New session created!', 'success');
+        }
+
+        // Load available tools
+        async function loadTools() {
+            try {
+                const response = await fetch(`${API_BASE}/api/tools`);
+                const data = await response.json();
+                
+                const toolsList = document.getElementById('toolsList');
+                toolsList.innerHTML = '';
+                
+                if (data.tools && data.tools.length > 0) {
+                    data.tools.forEach(tool => {
+                        const toolItem = document.createElement('div');
+                        toolItem.className = 'tool-item';
+                        toolItem.innerHTML = `
+                            <h3>${tool.tool_name}</h3>
+                            <p>${tool.description.substring(0, 100)}...</p>
+                        `;
+                        toolItem.onclick = () => selectTool(tool);
+                        toolsList.appendChild(toolItem);
+                    });
+                } else {
+                    toolsList.innerHTML = '<div style="text-align: center; padding: 20px; color: #999;">No tools available</div>';
+                }
+            } catch (error) {
+                console.error('Error loading tools:', error);
+                document.getElementById('toolsList').innerHTML = 
+                    '<div style="text-align: center; padding: 20px; color: #dc3545;">Error loading tools</div>';
+            }
+        }
+
+        // Select tool
+        function selectTool(tool) {
+            // Remove previous selection
+            document.querySelectorAll('.tool-item').forEach(item => {
+                item.classList.remove('selected');
+            });
+            
+            // Mark as selected
+            event.currentTarget.classList.add('selected');
+            selectedTool = tool.tool_name;
+            
+            showStatus(`Selected tool: ${tool.tool_name}`, 'success');
+            
+            // Add indicator to input
+            updateInputPlaceholder();
+        }
+
+        // Update input placeholder
+        function updateInputPlaceholder() {
+            const input = document.getElementById('messageInput');
+            if (selectedTool) {
+                input.placeholder = `Tool selected: ${selectedTool}. Type your message...`;
+            } else {
+                input.placeholder = 'Type your message here... (Press Enter to send, Shift+Enter for new line)';
+            }
+        }
+
+        // Send message
+        async function sendMessage() {
+            const input = document.getElementById('messageInput');
+            const message = input.value.trim();
+            
+            if (!message) {
+                return;
+            }
+
+            // Disable input and button
+            input.disabled = true;
+            document.getElementById('sendBtn').disabled = true;
+            showStatus('Sending message...', 'loading');
+
+            // Add user message to chat
+            addMessage(message, 'user');
+
+            // Clear input
+            input.value = '';
+
+            try {
+                const response = await fetch(`${API_BASE}/api/chat`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        message: message,
+                        user_id: userId,
+                        session_id: sessionId,
+                        tool_name: selectedTool || null
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                
+                // Update session ID if changed
+                if (data.session_id && data.session_id !== sessionId) {
+                    sessionId = data.session_id;
+                    document.getElementById('sessionId').value = sessionId;
+                }
+
+                // Add agent response to chat
+                addMessage(data.reply, 'agent');
+                
+                // Clear tool selection after sending
+                selectedTool = null;
+                document.querySelectorAll('.tool-item').forEach(item => {
+                    item.classList.remove('selected');
+                });
+                updateInputPlaceholder();
+                
+                showStatus('Message sent successfully!', 'success');
+                
+            } catch (error) {
+                console.error('Error sending message:', error);
+                addMessage(
+                    `Error: ${error.message}. Please make sure the server is running on ${API_BASE}`,
+                    'agent'
+                );
+                showStatus('Error sending message', 'error');
+            } finally {
+                // Re-enable input and button
+                input.disabled = false;
+                document.getElementById('sendBtn').disabled = false;
+                input.focus();
+            }
+        }
+
+        // Add message to chat
+        function addMessage(text, sender) {
+            const messagesContainer = document.getElementById('chatMessages');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${sender}`;
+            
+            const time = new Date().toLocaleTimeString();
+            
+            messageDiv.innerHTML = `
+                <div class="message-bubble">${escapeHtml(text)}</div>
+                <div class="message-time">${sender === 'user' ? 'You' : 'Agent'} • ${time}</div>
+            `;
+            
+            messagesContainer.appendChild(messageDiv);
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        }
+
+        // Show status message
+        function showStatus(message, type) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.className = `status ${type}`;
+            statusDiv.textContent = message;
+            statusDiv.style.display = 'block';
+            
+            if (type === 'success' || type === 'error') {
+                setTimeout(() => {
+                    statusDiv.style.display = 'none';
+                }, 3000);
+            }
+        }
+
+        // Clear chat
+        function clearChat() {
+            const messagesContainer = document.getElementById('chatMessages');
+            messagesContainer.innerHTML = `
+                <div class="message agent">
+                    <div class="message-bubble">
+                        👋 Chat cleared! How can I help you?
+                    </div>
+                    <div class="message-time">System</div>
+                </div>
+            `;
+        }
+
+        // Escape HTML
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Enter key handler
+        document.getElementById('messageInput').addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        // Auto-focus input
+        document.getElementById('messageInput').focus();
+    </script>
+</body>
+</html>
+
