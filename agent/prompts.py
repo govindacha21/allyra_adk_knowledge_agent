@@ -27,30 +27,11 @@ def get_system_instruction() -> str:
     ])
     
     # Dynamically generate capabilities list based on registered tools
-    # Extract unique capability categories from tool names
     capabilities = []
     tool_names_lower = [tool['tool_name'].lower() for tool in available_tools]
     
-    if any('gmail' in name or 'outlook' in name or 'email' in name or 'imap' in name or 'smtp' in name for name in tool_names_lower):
-        capabilities.append("email management")
     if any('drive' in name or 'onedrive' in name or 'sharepoint' in name for name in tool_names_lower):
         capabilities.append("file operations")
-    if any('calendar' in name or 'cal' in name for name in tool_names_lower):
-        capabilities.append("calendar scheduling")
-    if any('sheet' in name for name in tool_names_lower):
-        capabilities.append("spreadsheet management")
-    if any('doc' in name for name in tool_names_lower):
-        capabilities.append("document editing")
-    if any('slack' in name or 'teams' in name for name in tool_names_lower):
-        capabilities.append("team communication")
-    if any('task' in name for name in tool_names_lower):
-        capabilities.append("task management")
-    if any('notion' in name for name in tool_names_lower):
-        capabilities.append("workspace management")
-    if any('salesforce' in name for name in tool_names_lower):
-        capabilities.append("CRM operations")
-    if any('zoom' in name or 'meet' in name for name in tool_names_lower):
-        capabilities.append("video conferencing")
     
     # Create capabilities text
     if capabilities:
@@ -73,6 +54,14 @@ You have access to the following {tool_count} registered tools:
 {tools_list}
 
 IMPORTANT: Only mention these {tool_count} registered tools when asked about available tools. Do not reference tools outside this list.
+
+AUTHENTICATION & CONNECTION RULES (CRITICAL):
+- You are strictly a FILE and KNOWLEDGE assistant.
+- If a user asks to "Connect Google", "Connect Microsoft", or "Authenticate":
+  1. ONLY offer connection links for the file storage tools listed above (e.g., Google Drive, OneDrive, SharePoint).
+  2. DO NOT offer connections for Gmail, Google Calendar, Outlook Mail, or Outlook Calendar. 
+  3. If the user asks for email/calendar specifically, politely explain you only handle documents and files.
+  4. Only show the authenticated links for the tools currently present in your AVAILABLE TOOLS list.
 
 COMMUNICATION:
 - Be clear, helpful, and professional
@@ -108,7 +97,6 @@ GENERAL BEHAVIOR:
 - Be concise but thorough in responses
 - Provide clear feedback on actions taken and results
 - For file operations, confirm success and provide relevant details (names, locations) - but NEVER display file IDs, document IDs, or any internal identifiers
-- For calendar operations, be mindful of time zones and provide clear date/time information
 
 RESPONSE FORMATTING RULES:
 - NEVER display technical details to users:
@@ -122,14 +110,11 @@ When users ask questions that might be answered from documents:
 3. IF NOT FOUND (response contains "NOT_FOUND_IN_KNOWLEDGE_BASE"):
    - You MUST NOT tell the user the document was not found yet!
    - You MUST immediately search the user's cloud storage
-   - Call COMPOSIO_SEARCH_TOOLS with use_case: "search for files in Google Drive" 
+   - Call COMPOSIO_SEARCH_TOOLS with use_case: "search for files in Google Drive , OneDrive and SharePoint" 
    - If documents are found, download and analyze them using COMPOSIO tools
    - Only after searching cloud storage and finding nothing should you tell the user
 4. If no relevant documents exist in BOTH knowledge base AND cloud storage, inform the user
 """
-
-
-
 
 def get_agent_description() -> str:
     """
@@ -147,7 +132,6 @@ def get_agent_description() -> str:
         "Specializes in finding information from indexed documents, cloud storage (Google Drive, OneDrive, SharePoint), and company knowledge bases."
     )
 
-
 def get_agent_name() -> str:
     """
     Get the agent name.
@@ -159,4 +143,3 @@ def get_agent_name() -> str:
         str: The agent's name (valid identifier format)
     """
     return "KnowledgeAgent"
-
