@@ -22,8 +22,8 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 
 # ADK Imports
-# Note: VertexAiMemoryBankService requires google-adk >= 1.10.0
-# If import fails, upgrade with: pip install --upgrade google-adk>=1.10.0
+# Note: VertexAiMemoryBankService requires google-adk >= 1.21.0 (latest as of Dec 2025)
+# If import fails, upgrade with: pip install --upgrade 'google-adk>=1.21.0'
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService, VertexAiSessionService, DatabaseSessionService
 from google.adk.memory import VertexAiMemoryBankService
