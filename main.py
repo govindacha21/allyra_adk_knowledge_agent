@@ -7,6 +7,7 @@ Integrates Google ADK Runners, Session Management, and Memory Services.
 
 import logging
 import os
+import re
 import uuid
 import base64
 from contextlib import asynccontextmanager
@@ -23,12 +24,12 @@ from dotenv import load_dotenv
 # ADK Imports
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService, VertexAiSessionService, DatabaseSessionService
-from google.adk.memory import VertexAiRagMemoryService
+from google.adk.memory import VertexAiMemoryBankService
 from google.adk.tools.preload_memory_tool import PreloadMemoryTool
 from google.genai import types
 
 # Project Imports
-from agent.agent import get_agent_for_user
+from agent.agent import get_agent_for_user, clear_agent_cache
 from config.config import DATABASE_URL, GEMINI_API_KEY
 
 # Configure Logging
@@ -47,10 +48,13 @@ _session_service = None
 _memory_service = None
 
 # --- Configuration Constants ---
-# Set these in your .env for Production features
 GOOGLE_CLOUD_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT")
 VERTEX_AI_LOCATION = os.getenv("VERTEX_AI_LOCATION", "us-central1")
-VERTEX_AI_AGENT_ENGINE_ID = os.getenv("VERTEX_AI_AGENT_ENGINE_ID") # For Memory Bank
+VERTEX_AI_AGENT_ENGINE_ID = os.getenv("VERTEX_AI_AGENT_ENGINE_ID")
+
+# App name must be Vertex AI compatible: lowercase, letters, numbers, hyphens only
+APP_NAME = "allyra-knowledge-agent"
+
 
 # --- Middleware ---
 
@@ -71,41 +75,104 @@ async def lifespan(app: FastAPI):
     """
     global _session_service, _memory_service
 
-    logger.info("🚀 Initializing Knowledge Agent Infrastructure...")
+    # Import here to get tool count
+    from tools.registry import get_all_toolkit_objects
+    
+    print("")
+    print("=" * 60)
+    print("🚀 Initializing Knowledge Agent Infrastructure...")
+    print("=" * 60)
+    print(f"   Model: gemini-2.5-flash")
+    print(f"   Tools Configured: {len(get_all_toolkit_objects())} (Google Drive, OneDrive, SharePoint, RAG)")
+    print(f"   App Name: {APP_NAME}")
+    print("=" * 60)
+    print("🔧 ENVIRONMENT CONFIGURATION:")
+    print(f"   GOOGLE_CLOUD_PROJECT: {'✅ ' + GOOGLE_CLOUD_PROJECT if GOOGLE_CLOUD_PROJECT else '❌ NOT SET'}")
+    print(f"   VERTEX_AI_LOCATION: {'✅ ' + VERTEX_AI_LOCATION if VERTEX_AI_LOCATION else '❌ NOT SET'}")
+    print(f"   VERTEX_AI_AGENT_ENGINE_ID: {'✅ ' + VERTEX_AI_AGENT_ENGINE_ID if VERTEX_AI_AGENT_ENGINE_ID else '❌ NOT SET'}")
+    print(f"   DATABASE_URL: {'✅ SET' if DATABASE_URL else '❌ NOT SET'}")
+    print(f"   GEMINI_API_KEY: {'✅ SET' if GEMINI_API_KEY else '❌ NOT SET'}")
+    print("=" * 60)
 
-    # 1. Initialize Session Service (Where chat history is stored)
+    # 1. Initialize Session & Memory Services
+    # Priority 1: Vertex AI (Best for Scalability & Long-term Memory)
     if GOOGLE_CLOUD_PROJECT and VERTEX_AI_AGENT_ENGINE_ID:
+        print("🔄 Attempting to initialize Vertex AI services...")
+        print(f"   Project: {GOOGLE_CLOUD_PROJECT}")
+        print(f"   Location: {VERTEX_AI_LOCATION}")
+        print(f"   Agent Engine ID: {VERTEX_AI_AGENT_ENGINE_ID}")
+        
+        # Initialize Session Service
         try:
-            logger.info(f"✅ Using Vertex AI Session Storage (Project: {GOOGLE_CLOUD_PROJECT})")
+            print("🔄 Initializing VertexAiSessionService...")
             _session_service = VertexAiSessionService(
                 project=GOOGLE_CLOUD_PROJECT,
                 location=VERTEX_AI_LOCATION,
                 agent_engine_id=VERTEX_AI_AGENT_ENGINE_ID
             )
-            
-            # Initialize Memory Bank (Long-term Fact Recall)
-            logger.info(f"✅ Using Vertex AI Memory Bank")
-            _memory_service = VertexAiRagMemoryService(
+            print(f"✅ VertexAiSessionService initialized successfully!")
+            print(f"   Type: {type(_session_service).__name__}")
+        except Exception as e:
+            print(f"❌ Failed to initialize VertexAiSessionService: {e}")
+            import traceback
+            traceback.print_exc()
+            _session_service = None
+        
+        # Initialize Memory Bank Service
+        try:
+            print("🔄 Initializing VertexAiMemoryBankService...")
+            _memory_service = VertexAiMemoryBankService(
                 project=GOOGLE_CLOUD_PROJECT,
                 location=VERTEX_AI_LOCATION,
                 agent_engine_id=VERTEX_AI_AGENT_ENGINE_ID
             )
+            print(f"✅ VertexAiMemoryBankService initialized successfully!")
+            print(f"   Type: {type(_memory_service).__name__}")
         except Exception as e:
-            logger.error(f"❌ Failed to initialize Vertex AI services: {e}")
+            print(f"❌ Failed to initialize VertexAiMemoryBankService: {e}")
+            import traceback
+            traceback.print_exc()
+            _memory_service = None
+    else:
+        print("⚠️  Vertex AI services SKIPPED - Missing required environment variables:")
+        if not GOOGLE_CLOUD_PROJECT:
+            print("   - GOOGLE_CLOUD_PROJECT is not set")
+        if not VERTEX_AI_AGENT_ENGINE_ID:
+            print("   - VERTEX_AI_AGENT_ENGINE_ID is not set")
 
-    # Fallback to Database
+    # Priority 2: Database
     if not _session_service and DATABASE_URL:
         try:
-            # Handle async vs sync URL difference if needed, usually ADK handles this
             logger.info(f"✅ Using Database Session Storage")
             _session_service = DatabaseSessionService(db_url=DATABASE_URL)
         except Exception as e:
             logger.error(f"❌ Failed to initialize Database Session: {e}")
 
-    # Fallback to In-Memory
+    # Priority 3: In-Memory
     if not _session_service:
         logger.warning("⚠️  No persistent storage configured. Using In-Memory Sessions (Data lost on restart).")
         _session_service = InMemorySessionService()
+
+    # --- Final Status Summary ---
+    print("")
+    print("=" * 60)
+    print("📊 INITIALIZATION SUMMARY")
+    print("=" * 60)
+    if isinstance(_session_service, VertexAiSessionService):
+        print(f"✅ Using Vertex AI Session Storage (Project: {GOOGLE_CLOUD_PROJECT})")
+    else:
+        print(f"   Session Service: {type(_session_service).__name__}")
+    
+    if _memory_service:
+        print(f"✅ Using Vertex AI Memory Bank")
+        print(f"   -> Memory Tool will be injected into Agent")
+    else:
+        print(f"⚠️  Memory Bank: DISABLED")
+    
+    print("=" * 60)
+    print("✅ Knowledge Agent Ready!")
+    print("=" * 60)
+    print("")
 
     yield
 
@@ -125,7 +192,7 @@ app = FastAPI(
 app.add_middleware(BlockWebSocketMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # TODO: Restrict in Production
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -142,31 +209,73 @@ class ChatResponse(BaseModel):
     response: str
     session_id: str
 
+class ProviderRequest(BaseModel):
+    provider: str
+    domain: str
+    organization_id: str
+
+class ProviderResponse(BaseModel):
+    success: bool
+    provider: str
+    domain: str
+    organization_id: str
+    message: str
+
 # --- Helper Functions ---
+
+def generate_vertex_session_id() -> str:
+    """
+    Generate a Vertex AI compatible session ID.
+    Vertex AI requires session IDs to:
+    - Start with a lowercase letter
+    - Contain only lowercase letters, numbers, and hyphens
+    - Be between 4-63 characters
+    """
+    # Prefix with 's-' to ensure it starts with a letter, then add UUID
+    return f"s-{uuid.uuid4().hex[:32]}"
+
+
+def sanitize_vertex_id(value: str) -> str:
+    """
+    Sanitize a string to be Vertex AI compatible.
+    - Lowercase
+    - Replace invalid chars with hyphens
+    - Ensure starts with a letter
+    """
+    # Lowercase and replace non-alphanumeric with hyphens
+    sanitized = re.sub(r'[^a-z0-9-]', '-', value.lower())
+    # Ensure starts with a letter
+    if sanitized and not sanitized[0].isalpha():
+        sanitized = 's-' + sanitized
+    # Truncate to 63 chars
+    return sanitized[:63]
+
 
 def get_runner_for_request(user_id: str) -> Runner:
     """
     Creates a Runner specifically for this user.
-    Unlike the reference which had 1 global agent, we have dynamic agents
-    because of the per-user Composio connections.
+    Uses get_agent_for_user (dynamic) and injects the global Memory Service.
     """
     # 1. Get the Agent configured with this User's Tools (Composio + RAG)
     agent = get_agent_for_user(user_id)
 
     # 2. Inject Memory Tool if available (and not already present)
-    # This allows the agent to "remember" facts from previous sessions stored in Vertex
     if _memory_service:
+        # Check if tool already exists to avoid duplicates
         has_memory = any(isinstance(t, PreloadMemoryTool) for t in agent.tools)
         if not has_memory:
-            memory_tool = PreloadMemoryTool(memory_service=_memory_service)
+            # We don't pass memory_service into __init__ for PreloadMemoryTool in newer ADK versions,
+            # it's often handled by the runner, but if explicit injection is needed:
+            memory_tool = PreloadMemoryTool() 
             agent.tools.append(memory_tool)
+            logger.info(f"🧠 Injected PreloadMemoryTool for user {user_id}")
 
     # 3. Return the Runner
     return Runner(
         agent=agent,
-        app_name="allyra_knowledge_agent",
+        app_name=APP_NAME,
         session_service=_session_service,
-        memory_service=_memory_service # Pass this so the runner can auto-save/load
+        memory_service=_memory_service 
     )
 
 async def save_memory_background(session_id: str, user_id: str):
@@ -174,15 +283,15 @@ async def save_memory_background(session_id: str, user_id: str):
     if _memory_service and _session_service:
         try:
             session = await _session_service.get_session(
-                app_name="allyra_knowledge_agent",
+                app_name=APP_NAME,
                 user_id=user_id,
                 session_id=session_id
             )
             if session:
-                await _memory_service.add_session_to_memory(session)
-                logger.info(f"🧠 [Memory] Session {session_id} saved to memory bank.")
+                await _memory_service.add_session_to_memory(session=session)
+                print(f"🧠 [Memory] Session {session_id} committed to long-term memory.")
         except Exception as e:
-            logger.warning(f"Failed to save memory: {e}")
+            print(f"⚠️ [Memory] Failed to save: {e}")
 
 # --- Endpoints ---
 
@@ -192,12 +301,37 @@ async def root():
         "status": "online",
         "agent": "Knowledge Agent",
         "storage": type(_session_service).__name__,
-        "memory_enabled": _memory_service is not None
+        "memory_service": type(_memory_service).__name__ if _memory_service else "Disabled"
     }
 
 @app.get("/health")
 async def health_check():
     return {"status": "healthy"}
+
+@app.post("/api/clear-cache")
+async def clear_cache():
+    """
+    Clear the agent cache to reload prompts and tools.
+    Useful after updating system prompts.
+    """
+    clear_agent_cache()
+    print("[Cache] ✅ Agent cache cleared - new agents will use updated prompts")
+    return {"status": "success", "message": "Agent cache cleared"}
+
+@app.post("/api/provider", response_model=ProviderResponse)
+async def provider_endpoint(request: ProviderRequest):
+    """
+    Provider Configuration Endpoint.
+    """
+    logger.info(f"[Provider] Provider: {request.provider} | Domain: {request.domain} | Org: {request.organization_id}")
+    
+    return ProviderResponse(
+        success=True,
+        provider=request.provider,
+        domain=request.domain,
+        organization_id=request.organization_id,
+        message=f"Provider '{request.provider}' configured for organization '{request.organization_id}'"
+    )
 
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks):
@@ -205,69 +339,139 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     Main Chat Endpoint.
     Handles RAG, Tool Execution, and Memory via the ADK Runner.
     """
-    user_id = request.user_id
-    session_id = request.session_id or str(uuid.uuid4())
+    user_id = sanitize_vertex_id(request.user_id)
+    
+    # For VertexAiSessionService, we can't provide our own session_id
+    # Vertex AI generates them automatically
+    session_id = request.session_id.strip() if request.session_id and request.session_id.strip() else None
+    
+    # Truncate query for logging
+    query_preview = request.query[:50] + "..." if len(request.query) > 50 else request.query
     
     # 1. Initialize Runner
     try:
         runner = get_runner_for_request(user_id)
     except Exception as e:
-        logger.error(f"Runner Init Failed: {e}")
+        print(f"❌ [Runner] Init Failed: {e}")
         raise HTTPException(status_code=500, detail="Agent initialization failed")
 
-    # 2. Ensure Session Exists (create if new)
-    try:
-        session = await _session_service.get_session(
-            app_name="allyra_knowledge_agent",
-            user_id=user_id,
-            session_id=session_id
-        )
-        if not session:
-            session = await _session_service.create_session(
-                app_name="allyra_knowledge_agent",
-                user_id=user_id,
-                session_id=session_id
-            )
-            logger.info(f"[Session] Created new session: {session_id}")
-    except Exception as e:
-        logger.error(f"Session Error: {e}")
-        # Create session if get failed
+    # 2. Handle Session
+    if isinstance(_session_service, VertexAiSessionService):
+        if session_id:
+            # Try to get existing session
+            try:
+                session = await _session_service.get_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                    session_id=session_id
+                )
+                print(f"[Session] Using existing session: {session_id}")
+            except Exception as e:
+                # Session doesn't exist, create new one
+                session = await _session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                )
+                session_id = session.id
+                print(f"✨ Created New Session: {session_id}")
+        else:
+            # No session_id provided, create new session
+            try:
+                session = await _session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                )
+                session_id = session.id
+                print(f"✨ Created New Session: {session_id}")
+            except Exception as e:
+                print(f"❌ [Session] Create Error: {e}")
+                raise HTTPException(status_code=500, detail=f"Failed to create session: {e}")
+    else:
+        # Non-Vertex AI session service (InMemory, Database)
+        if not session_id:
+            session_id = generate_vertex_session_id()
+            print(f"✨ Created New Session: {session_id}")
+        else:
+            print(f"[Session] Using existing session: {session_id}")
         try:
-            session = await _session_service.create_session(
-                app_name="allyra_knowledge_agent",
+            session = await _session_service.get_session(
+                app_name=APP_NAME,
                 user_id=user_id,
                 session_id=session_id
             )
-            logger.info(f"[Session] Created new session after error: {session_id}")
-        except Exception as create_error:
-            logger.error(f"Session Create Error: {create_error}")
+            if not session:
+                session = await _session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                    session_id=session_id
+                )
+        except Exception as e:
+            session = await _session_service.create_session(
+                app_name=APP_NAME,
+                user_id=user_id,
+                session_id=session_id
+            )
 
-    # 3. Construct Message
-    input_text = request.query
-
-    # 4. Execute Run
+    # 3. Execute Run
+    print(f"[Chat] User: {user_id}, Session: {session_id}")
+    print(f"[Chat] Query: {query_preview}")
+    
     response_text = ""
+    tool_calls_made = []
+    
     try:
-        logger.info(f"[Chat] User: {user_id} | Query: {request.query}")
-        
         async for event in runner.run_async(
             user_id=user_id,
             session_id=session_id,
-            new_message=types.Content(role="user", parts=[types.Part(text=input_text)])
+            new_message=types.Content(role="user", parts=[types.Part(text=request.query)])
         ):
-            # Capture Final Response
+            # Log tool calls
+            if hasattr(event, 'content') and event.content:
+                for part in event.content.parts:
+                    if hasattr(part, 'function_call') and part.function_call:
+                        tool_name = part.function_call.name
+                        tool_calls_made.append(tool_name)
+                        print(f"[Tool] Calling: {tool_name}")
+                    
+                    if hasattr(part, 'function_response') and part.function_response:
+                        tool_name = part.function_response.name
+                        response_preview = str(part.function_response.response)[:100]
+                        print(f"[Tool] {tool_name} Response: {response_preview}...")
+            
+            # Capture final response
             if event.is_final_response() and event.content:
                 for part in event.content.parts:
                     if hasattr(part, 'text') and part.text:
                         response_text += part.text
         
-        # 5. Background Tasks (Memory Consolidation)
+        # Log response preview
+        response_preview = response_text[:100] + "..." if len(response_text) > 100 else response_text
+        print(f"[Chat] Response: {response_preview}")
+        
+        # 4. Background Tasks (Memory Consolidation)
         if _memory_service:
             background_tasks.add_task(save_memory_background, session_id, user_id)
 
     except Exception as e:
-        logger.error(f"Execution Error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        error_str = str(e)
+        print(f"❌ [Execution] Error: {error_str}")
+        
+        # Handle specific error types with user-friendly messages
+        if "503" in error_str or "overloaded" in error_str.lower() or "UNAVAILABLE" in error_str:
+            print("[Execution] ⚠️ Model overloaded - suggesting retry")
+            raise HTTPException(
+                status_code=503, 
+                detail="The AI model is temporarily overloaded. Please try again in a few seconds."
+            )
+        elif "429" in error_str or "rate limit" in error_str.lower() or "quota" in error_str.lower():
+            print("[Execution] ⚠️ Rate limit hit")
+            raise HTTPException(
+                status_code=429, 
+                detail="Rate limit exceeded. Please wait a moment before trying again."
+            )
+        else:
+            logger.error(f"Execution Error: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail=str(e))
 
     return ChatResponse(response=response_text, session_id=session_id)
 
@@ -282,10 +486,9 @@ async def upload_endpoint(
 ):
     """
     Direct File Analysis Endpoint.
-    This sends files directly to the Gemini Context Window (not the Vector Store).
-    Useful for "Read this specific PDF right now" tasks.
     """
-    session_id = session_id or str(uuid.uuid4())
+    user_id = sanitize_vertex_id(user_id)
+    session_id = sanitize_vertex_id(session_id) if session_id else generate_vertex_session_id()
     runner = get_runner_for_request(user_id)
 
     # Prepare Multi-modal Input

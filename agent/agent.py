@@ -15,6 +15,9 @@ from tools.gemini_rag import gemini_rag_tool, index_document_tool
 # Cache for agents per user_id
 _agent_cache: dict[str, Agent] = {}
 
+# Agent model configuration
+AGENT_MODEL = "gemini-2.5-flash"
+
 
 def get_agent_for_user(user_id: str) -> Agent:
     """
@@ -31,10 +34,15 @@ def get_agent_for_user(user_id: str) -> Agent:
     """
     # Return cached agent if exists
     if user_id in _agent_cache:
+        print(f"[Agent] Using cached agent for user: {user_id}")
         return _agent_cache[user_id]
     
+    print(f"[Agent] Creating new agent for user: {user_id}")
+    
     # Create MCP toolset for this user
+    print(f"[Agent] Initializing Composio MCP Toolset...")
     mcp_toolset = create_mcp_toolset(user_id=user_id)
+    print(f"[Agent] ✅ MCP Toolset ready (Google Drive, OneDrive, SharePoint)")
     
     # Get system instruction and metadata
     system_instruction = get_system_instruction()
@@ -44,11 +52,14 @@ def get_agent_for_user(user_id: str) -> Agent:
     # Create ADK agent with MCP Toolset
     agent = Agent(
         name=agent_name,
-        model="gemini-2.5-flash",
+        model=AGENT_MODEL,
         description=agent_description,
         instruction=system_instruction,
         tools=[mcp_toolset, gemini_rag_tool, index_document_tool],
     )
+    
+    print(f"[Agent] ✅ Agent created: {agent_name} (Model: {AGENT_MODEL})")
+    print(f"[Agent] Tools: Composio MCP, RAG Search, Document Indexer")
     
     # Cache the agent
     _agent_cache[user_id] = agent

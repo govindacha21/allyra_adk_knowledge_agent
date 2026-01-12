@@ -31,8 +31,9 @@ def create_mcp_toolset(user_id: str) -> MCPToolset:
     """
     composio = get_composio_client()
     
-    # Create Composio session (similar to reference: composio.create())
-    # Try composio.create() first, fallback to tool_router.create()
+    # Create Composio session
+    print(f"[Composio] Creating MCP session for user: {user_id}")
+    
     if hasattr(composio, 'create'):
         session = composio.create(user_id=user_id)
     else:
@@ -41,19 +42,20 @@ def create_mcp_toolset(user_id: str) -> MCPToolset:
             toolkits=get_all_toolkits()
         )
     
-    # Extract MCP URL and headers from session (like reference: session.mcp.url, session.mcp.headers)
+    # Extract MCP URL and headers from session
     if hasattr(session.mcp, 'url') and hasattr(session.mcp, 'headers'):
-        # New format: session.mcp has url and headers attributes
         session_url = session.mcp.url
         headers = session.mcp.headers or {}
     else:
-        # Fallback: session.mcp is a string URL
         session_url = session.mcp if isinstance(session.mcp, str) else str(session.mcp)
         headers = {}
     
     # Add API key to headers if not present
     if "x-api-key" not in headers:
         headers["x-api-key"] = COMPOSIO_API_KEY
+    
+    print(f"[Composio] ✅ MCP session created")
+    print(f"[Composio] Toolkits: {', '.join(get_all_toolkits())}")
     
     # Create MCP Toolset with streaming connection
     return MCPToolset(
