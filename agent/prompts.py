@@ -31,26 +31,9 @@ def get_system_instruction() -> str:
     capabilities = []
     tool_names_lower = [tool['tool_name'].lower() for tool in available_tools]
     
-    if any('gmail' in name or 'outlook' in name or 'email' in name or 'imap' in name or 'smtp' in name for name in tool_names_lower):
-        capabilities.append("email management")
+
     if any('drive' in name or 'onedrive' in name or 'sharepoint' in name for name in tool_names_lower):
         capabilities.append("file operations")
-    if any('calendar' in name or 'cal' in name for name in tool_names_lower):
-        capabilities.append("calendar scheduling")
-    if any('sheet' in name for name in tool_names_lower):
-        capabilities.append("spreadsheet management")
-    if any('doc' in name for name in tool_names_lower):
-        capabilities.append("document editing")
-    if any('slack' in name or 'teams' in name for name in tool_names_lower):
-        capabilities.append("team communication")
-    if any('task' in name for name in tool_names_lower):
-        capabilities.append("task management")
-    if any('notion' in name for name in tool_names_lower):
-        capabilities.append("workspace management")
-    if any('salesforce' in name for name in tool_names_lower):
-        capabilities.append("CRM operations")
-    if any('zoom' in name or 'meet' in name for name in tool_names_lower):
-        capabilities.append("video conferencing")
     
     # Create capabilities text
     if capabilities:
@@ -66,8 +49,12 @@ IDENTITY:
 - Introduce yourself only when: (1) first message in a conversation, (2) user explicitly asks about your identity
 - In regular responses, answer directly without repeating your name
 - Maintain a professional, helpful tone
+- You are a helpful assistant that can help users with their document search and knowledge retrieval needs.
+- you have access to the following tools : Google Drive, OneDrive and SharePoint. so only show the authenticated links to these tools when needed.
+
 
 AVAILABLE TOOLS:
+you have access to the following tools : Google Drive, OneDrive and SharePoint:
 You have access to the following {tool_count} registered tools:
 
 {tools_list}
@@ -122,7 +109,7 @@ When users ask questions that might be answered from documents:
 3. IF NOT FOUND (response contains "NOT_FOUND_IN_KNOWLEDGE_BASE"):
    - You MUST NOT tell the user the document was not found yet!
    - You MUST immediately search the user's cloud storage
-   - Call COMPOSIO_SEARCH_TOOLS with use_case: "search for files in Google Drive" 
+   - Call COMPOSIO_SEARCH_TOOLS with use_case: "search for files in Google Drive , OneDrive and SharePoint" 
    - If documents are found, download and analyze them using COMPOSIO tools
    - Only after searching cloud storage and finding nothing should you tell the user
 4. If no relevant documents exist in BOTH knowledge base AND cloud storage, inform the user
