@@ -279,63 +279,84 @@ def index_document_to_knowledge_base(
         print(f"[Index] ⚠️ File not found: {local_file_path}")
         return f"Error: File not found at path: {local_file_path}"
     
-    try:
-        print(f"[Index] 📥 Indexing document: {display_name} from {source}")
-        
-        operation = client.file_search_stores.upload_to_file_search_store(
-            file=local_file_path,
-            file_search_store_name=KNOWLEDGE_STORE_ID,
-            config={
-                'display_name': display_name,
-                'custom_metadata': [
-                    {'key': 'source', 'string_value': source},
-                    {'key': 'indexed_by', 'string_value': user_id},
-                    {'key': 'auto_indexed', 'string_value': 'true'}
-                ]
-            }
-        )
-        
-        # Wait for operation to complete
-        print(f"[Index] ⏳ Waiting for indexing to complete...")
-        retry_count = 0
-        max_retries = 12  # Max 60 seconds
-        while not operation.done and retry_count < max_retries:
-            time.sleep(5)
-            operation = client.operations.get(operation)
-            retry_count += 1
-            print(f"[Index] ... indexing in progress (attempt {retry_count}/{max_retries})")
-        
-        if not operation.done:
-            print(f"[Index] ⚠️ Indexing is taking longer than expected, but it will continue in background")
-        
-        print(f"[Index] ✅ Successfully indexed: {display_name}")
-        
-        # Cleanup temp file
-        if temp_file_created and os.path.exists(local_file_path):
-            try:
-                os.remove(local_file_path)
-                os.rmdir(os.path.dirname(local_file_path))
-                print(f"[Index] 🗑️ Cleaned up temp file")
-            except Exception:
-                pass  # Ignore cleanup errors
-        
-        return (
-            f"Successfully indexed '{display_name}' into the Knowledge Base! "
-            f"Now you should re-run search_knowledge_base with the original query to answer the user's question."
-        )
-        
-    except Exception as e:
-        logger.error(f"[RAG] Failed to index document: {e}", exc_info=True)
-        
-        # Cleanup temp file on error
-        if temp_file_created and os.path.exists(local_file_path):
-            try:
-                os.remove(local_file_path)
-                os.rmdir(os.path.dirname(local_file_path))
-            except Exception:
-                pass
-        
-        return f"Failed to index document: {str(e)}"
+    # Retry logic for transient 500 errors
+    max_upload_retries = 3
+    last_error = None
+    
+    for upload_attempt in range(max_upload_retries):
+        try:
+            print(f"[Index] 📥 Indexing document: {display_name} from {source}" + 
+                  (f" (attempt {upload_attempt + 1}/{max_upload_retries})" if upload_attempt > 0 else ""))
+            
+            operation = client.file_search_stores.upload_to_file_search_store(
+                file=local_file_path,
+                file_search_store_name=KNOWLEDGE_STORE_ID,
+                config={
+                    'display_name': display_name,
+                    'custom_metadata': [
+                        {'key': 'source', 'string_value': source},
+                        {'key': 'indexed_by', 'string_value': user_id},
+                        {'key': 'auto_indexed', 'string_value': 'true'}
+                    ]
+                }
+            )
+            
+            # Wait for operation to complete
+            print(f"[Index] ⏳ Waiting for indexing to complete...")
+            retry_count = 0
+            max_retries = 12  # Max 60 seconds
+            while not operation.done and retry_count < max_retries:
+                time.sleep(5)
+                operation = client.operations.get(operation)
+                retry_count += 1
+                print(f"[Index] ... indexing in progress (attempt {retry_count}/{max_retries})")
+            
+            if not operation.done:
+                print(f"[Index] ⚠️ Indexing is taking longer than expected, but it will continue in background")
+            
+            print(f"[Index] ✅ Successfully indexed: {display_name}")
+            
+            # Cleanup temp file
+            if temp_file_created and os.path.exists(local_file_path):
+                try:
+                    os.remove(local_file_path)
+                    os.rmdir(os.path.dirname(local_file_path))
+                    print(f"[Index] 🗑️ Cleaned up temp file")
+                except Exception:
+                    pass  # Ignore cleanup errors
+            
+            return (
+                f"Successfully indexed '{display_name}' into the Knowledge Base! "
+                f"Now you should re-run search_knowledge_base with the original query to answer the user's question."
+            )
+            
+        except Exception as e:
+            last_error = e
+            error_str = str(e)
+            
+            # Check if it's a retryable 500 error
+            if "500" in error_str or "INTERNAL" in error_str:
+                if upload_attempt < max_upload_retries - 1:
+                    wait_time = (upload_attempt + 1) * 5  # 5, 10, 15 seconds
+                    print(f"[Index] ⚠️ Server error (500), retrying in {wait_time}s...")
+                    time.sleep(wait_time)
+                    continue
+            
+            # Non-retryable error or max retries reached
+            break
+    
+    # All retries failed
+    logger.error(f"[RAG] Failed to index document after {max_upload_retries} attempts: {last_error}", exc_info=True)
+    
+    # Cleanup temp file on error
+    if temp_file_created and os.path.exists(local_file_path):
+        try:
+            os.remove(local_file_path)
+            os.rmdir(os.path.dirname(local_file_path))
+        except Exception:
+            pass
+    
+    return f"Failed to index document: {str(last_error)}. This may be a temporary server issue - you can try again later."
 
 
 # Define the ADK Tools
