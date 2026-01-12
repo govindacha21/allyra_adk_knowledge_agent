@@ -45,6 +45,32 @@ logger = logging.getLogger("KnowledgeAgent")
 # Load Env
 load_dotenv()
 
+# Set Google Application Credentials if service account key exists
+# This ensures Vertex AI services use the service account for authentication
+service_account_path = os.path.join(os.path.dirname(__file__), "service-account-key.json")
+if os.path.exists(service_account_path):
+    # Set GOOGLE_APPLICATION_CREDENTIALS if not already set
+    if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = service_account_path
+        logger.info(f"📁 Using service account: {service_account_path}")
+    else:
+        logger.info(f"📁 GOOGLE_APPLICATION_CREDENTIALS already set, service account available at: {service_account_path}")
+    
+    # Try to read project_id from service account key if GOOGLE_CLOUD_PROJECT is not set
+    if not os.environ.get("GOOGLE_CLOUD_PROJECT"):
+        try:
+            import json
+            with open(service_account_path, 'r') as f:
+                sa_data = json.load(f)
+                project_id = sa_data.get('project_id')
+                if project_id:
+                    os.environ["GOOGLE_CLOUD_PROJECT"] = project_id
+                    logger.info(f"📁 Set GOOGLE_CLOUD_PROJECT from service account: {project_id}")
+        except Exception as e:
+            logger.warning(f"⚠️  Could not read project_id from service account key: {e}")
+elif not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+    logger.warning("⚠️  No service account key found and GOOGLE_APPLICATION_CREDENTIALS not set. Vertex AI services may fail.")
+
 # Global Services (Initialized in lifespan)
 _session_service = None
 _memory_service = None
