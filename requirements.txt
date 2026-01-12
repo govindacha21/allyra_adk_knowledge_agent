@@ -5,7 +5,8 @@ composio-openai-agents
 
 
 # Core ADK and API Framework
-google-adk>=1.2.1
+# Note: VertexAiMemoryBankService requires google-adk >= 1.8.0 (avoid 1.9.0 due to circular import bugs)
+google-adk>=1.10.0
 fastapi==0.121.3
 uvicorn==0.38.0
 
