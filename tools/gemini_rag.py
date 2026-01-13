@@ -2,8 +2,8 @@
 Gemini File Search Tool Implementation.
 This module bridges the Agent with the Gemini Knowledge Store.
 
-The tool searches indexed documents first. If not found, it returns a structured
-response that guides the agent to search cloud storage and potentially index new documents.
+Each user has their own Knowledge Store (user-specific, not shared).
+Stores are created on-demand when a user first indexes a document.
 """
 
 import os
@@ -11,7 +11,7 @@ import logging
 import tempfile
 import time
 import requests
-from typing import Optional
+from typing import Optional, Dict
 from urllib.parse import urlparse, unquote
 from google import genai
 from google.genai import types
@@ -24,16 +24,86 @@ logger = logging.getLogger(__name__)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Get Store ID from environment
-KNOWLEDGE_STORE_ID = os.environ.get("GEMINI_KNOWLEDGE_STORE_ID")
+# Cache for user_id -> knowledge_store_id mapping
+# This avoids repeated API calls to list/create stores
+_user_store_cache: Dict[str, str] = {}
+
+# Store name prefix for user-specific stores
+STORE_NAME_PREFIX = "user_knowledge_store_"
+
+
+def _get_or_create_user_store(user_id: str) -> tuple[str, Optional[str]]:
+    """
+    Gets or creates a Knowledge Store for a specific user.
+    
+    Each user has their own isolated Knowledge Store.
+    Store names follow the pattern: user_knowledge_store_{user_id}
+    
+    Args:
+        user_id: The unique identifier for the user
+        
+    Returns:
+        Tuple of (store_id, error_message). If error, store_id is empty.
+    """
+    global client, _user_store_cache
+    
+    # Check cache first
+    if user_id in _user_store_cache:
+        store_id = _user_store_cache[user_id]
+        print(f"[RAG] 📦 Using cached store for user {user_id}: {store_id}")
+        return store_id, None
+    
+    # Reinitialize client if needed
+    if client is None:
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+        if api_key:
+            client = genai.Client(api_key=api_key)
+        else:
+            return "", "GEMINI_API_KEY is not configured"
+    
+    # Create a safe store display name from user_id
+    safe_user_id = "".join(c if c.isalnum() or c in "_-" else "_" for c in user_id)
+    store_display_name = f"{STORE_NAME_PREFIX}{safe_user_id}"
+    
+    print(f"[RAG] 🔍 Looking for Knowledge Store for user: {user_id}")
+    
+    try:
+        # List existing stores to find user's store
+        stores = client.file_search_stores.list()
+        
+        for store in stores:
+            if store.display_name == store_display_name:
+                store_id = store.name
+                _user_store_cache[user_id] = store_id
+                print(f"[RAG] ✅ Found existing store for user {user_id}: {store_id}")
+                return store_id, None
+        
+        # Store doesn't exist - create it
+        print(f"[RAG] 📝 Creating new Knowledge Store for user: {user_id}")
+        
+        new_store = client.file_search_stores.create(
+            config=types.CreateFileSearchStoreConfig(
+                display_name=store_display_name
+            )
+        )
+        
+        store_id = new_store.name
+        _user_store_cache[user_id] = store_id
+        print(f"[RAG] ✅ Created new store for user {user_id}: {store_id}")
+        return store_id, None
+        
+    except Exception as e:
+        error_msg = f"Failed to get/create Knowledge Store: {str(e)}"
+        logger.error(f"[RAG] {error_msg}", exc_info=True)
+        return "", error_msg
 
 
 def search_knowledge_base(query: str, user_id: str) -> str:
     """
     ⚠️ MANDATORY FIRST TOOL - Always call this BEFORE searching cloud storage!
     
-    Searches the Enterprise Knowledge Base using Gemini File Search.
-    This tool searches through ALL indexed company documents, PDFs, policies, and reports.
+    Searches the user's personal Knowledge Base using Gemini File Search.
+    Each user has their own isolated Knowledge Store containing their indexed documents.
     
     WHEN TO USE:
     - For ANY query about documents, files, or information that could be in a document
@@ -46,7 +116,7 @@ def search_knowledge_base(query: str, user_id: str) -> str:
     
     Args:
         query: The search query or question to answer from the knowledge base
-        user_id: The ID of the user making the request
+        user_id: The ID of the user making the request (each user has their own Knowledge Store)
         
     Returns:
         The answer found in the documents with citations, OR "NOT_FOUND" with instructions
@@ -61,18 +131,21 @@ def search_knowledge_base(query: str, user_id: str) -> str:
         else:
             return "System Error: GEMINI_API_KEY is not configured."
     
-    if not KNOWLEDGE_STORE_ID:
-        return (
-            "System Error: GEMINI_KNOWLEDGE_STORE_ID is not configured. "
-            "The Knowledge Store hasn't been set up yet. "
-            "However, you can still search the user's connected cloud storage "
-            "(Google Drive, OneDrive, SharePoint) for relevant documents using COMPOSIO_SEARCH_TOOLS."
-        )
-
     query_preview = query[:50] + "..." if len(query) > 50 else query
     print(f"[RAG] 🔍 search_knowledge_base called!")
     print(f"[RAG] Query: {query_preview}")
     print(f"[RAG] User: {user_id}")
+    
+    # Get or create user's Knowledge Store
+    store_id, error = _get_or_create_user_store(user_id)
+    
+    if error:
+        print(f"[RAG] ⚠️ Could not access user's Knowledge Store: {error}")
+        return (
+            f"System Error: Could not access your Knowledge Store. {error}\n\n"
+            f"However, you can still search the user's connected cloud storage "
+            f"(Google Drive, OneDrive, SharePoint) for relevant documents using COMPOSIO_SEARCH_TOOLS."
+        )
 
     try:
         model_id = "gemini-2.5-flash"
@@ -95,7 +168,7 @@ def search_knowledge_base(query: str, user_id: str) -> str:
                 tools=[
                     types.Tool(
                         file_search=types.FileSearch(
-                            file_search_store_names=[KNOWLEDGE_STORE_ID]
+                            file_search_store_names=[store_id]
                         )
                     )
                 ]
@@ -125,7 +198,7 @@ def search_knowledge_base(query: str, user_id: str) -> str:
             print("[RAG] ⚠️ No text content in response - treating as not found")
             return (
                 f"NOT_FOUND_IN_KNOWLEDGE_BASE\n\n"
-                f"The query '{query}' did not return any text response from the Knowledge Store.\n\n"
+                f"The query '{query}' did not return any text response from your Knowledge Store.\n\n"
                 f"MANDATORY NEXT STEP: You MUST now search the user's cloud storage for this document.\n"
                 f"Call COMPOSIO_SEARCH_TOOLS with use_case: 'search for files in Google Drive' and query: '{query}'\n"
                 f"Do NOT tell the user the document was not found until you have searched their cloud storage."
@@ -139,7 +212,7 @@ def search_knowledge_base(query: str, user_id: str) -> str:
             print("[RAG] ⚠️ Not found in Knowledge Store → Will search cloud storage")
             return (
                 f"NOT_FOUND_IN_KNOWLEDGE_BASE\n\n"
-                f"The query '{query}' did not match any indexed documents.\n\n"
+                f"The query '{query}' did not match any indexed documents in your personal Knowledge Store.\n\n"
                 f"MANDATORY NEXT STEP: You MUST now search the user's cloud storage for this document.\n"
                 f"Call COMPOSIO_SEARCH_TOOLS with use_case: 'search for files in Google Drive' and query: '{query}'\n"
                 f"Do NOT tell the user the document was not found until you have searched their cloud storage."
@@ -225,7 +298,10 @@ def index_document_to_knowledge_base(
     user_id: str = "system"
 ) -> str:
     """
-    Indexes a document into the Gemini Knowledge Store for future searches.
+    Indexes a document into the user's personal Knowledge Store for future searches.
+    
+    Each user has their own isolated Knowledge Store. Documents indexed by one user
+    are NOT visible to other users.
     
     SUPPORTS BOTH:
     - URLs (https://...) - Will automatically download the file first
@@ -237,7 +313,7 @@ def index_document_to_knowledge_base(
         file_path_or_url: URL to download from OR path to local file
         display_name: Human-readable name for the document (e.g., "Knowledge Agent.pdf")
         source: Where the document came from (e.g., "google_drive", "onedrive", "sharepoint")
-        user_id: The ID of the user who requested the indexing
+        user_id: The ID of the user who requested the indexing (documents are stored in their personal Knowledge Store)
         
     Returns:
         Success or error message
@@ -251,8 +327,11 @@ def index_document_to_knowledge_base(
         else:
             return "Error: GEMINI_API_KEY is not configured."
     
-    if not KNOWLEDGE_STORE_ID:
-        return "Error: GEMINI_KNOWLEDGE_STORE_ID is not configured. Cannot index documents."
+    # Get or create user's Knowledge Store
+    store_id, error = _get_or_create_user_store(user_id)
+    
+    if error:
+        return f"Error: Could not access your Knowledge Store. {error}"
     
     local_file_path = file_path_or_url
     temp_file_created = False
@@ -279,6 +358,28 @@ def index_document_to_knowledge_base(
         print(f"[Index] ⚠️ File not found: {local_file_path}")
         return f"Error: File not found at path: {local_file_path}"
     
+    # Validate file extension - supported formats for Gemini File Search
+    SUPPORTED_EXTENSIONS = {
+        '.pdf', '.docx', '.doc', '.txt', '.md', '.html', '.htm',
+        '.xlsx', '.xls', '.csv', '.tsv', '.pptx',
+        '.py', '.js', '.java', '.cpp', '.c', '.h', '.json', '.xml'
+    }
+    file_ext = os.path.splitext(local_file_path)[1].lower()
+    if file_ext not in SUPPORTED_EXTENSIONS:
+        print(f"[Index] ⚠️ Unsupported file format: {file_ext}")
+        return f"Error: File format '{file_ext}' is not supported for indexing. Supported formats: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+    
+    # Check file size (max 100MB for Gemini File Search)
+    file_size = os.path.getsize(local_file_path)
+    MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB
+    if file_size > MAX_FILE_SIZE:
+        print(f"[Index] ⚠️ File too large: {file_size} bytes (max {MAX_FILE_SIZE})")
+        return f"Error: File is too large ({file_size / 1024 / 1024:.1f}MB). Maximum supported size is 100MB."
+    
+    # Log store ID for debugging
+    print(f"[Index] 📦 User's Knowledge Store: {store_id}")
+    print(f"[Index] 👤 User: {user_id}")
+    
     # Retry logic for transient 500 errors
     max_upload_retries = 3
     last_error = None
@@ -290,12 +391,13 @@ def index_document_to_knowledge_base(
             
             operation = client.file_search_stores.upload_to_file_search_store(
                 file=local_file_path,
-                file_search_store_name=KNOWLEDGE_STORE_ID,
+                file_search_store_name=store_id,
                 config={
                     'display_name': display_name,
                     'custom_metadata': [
                         {'key': 'source', 'string_value': source},
                         {'key': 'indexed_by', 'string_value': user_id},
+                        {'key': 'user_id', 'string_value': user_id},
                         {'key': 'auto_indexed', 'string_value': 'true'}
                     ]
                 }
@@ -314,7 +416,7 @@ def index_document_to_knowledge_base(
             if not operation.done:
                 print(f"[Index] ⚠️ Indexing is taking longer than expected, but it will continue in background")
             
-            print(f"[Index] ✅ Successfully indexed: {display_name}")
+            print(f"[Index] ✅ Successfully indexed: {display_name} for user {user_id}")
             
             # Cleanup temp file
             if temp_file_created and os.path.exists(local_file_path):
@@ -326,13 +428,32 @@ def index_document_to_knowledge_base(
                     pass  # Ignore cleanup errors
             
             return (
-                f"Successfully indexed '{display_name}' into the Knowledge Base! "
+                f"Successfully indexed '{display_name}' into your personal Knowledge Base! "
                 f"Now you should re-run search_knowledge_base with the original query to answer the user's question."
             )
             
         except Exception as e:
             last_error = e
             error_str = str(e)
+            
+            # Log detailed error information
+            print(f"[Index] ❌ Error during upload: {error_str}")
+            
+            # Check for specific error types
+            if "404" in error_str or "NOT_FOUND" in error_str:
+                print(f"[Index] ❌ Knowledge Store not found! Store ID: {store_id}")
+                # Clear cache and retry with fresh store
+                if user_id in _user_store_cache:
+                    del _user_store_cache[user_id]
+                break  # Don't retry - store doesn't exist
+            
+            if "403" in error_str or "PERMISSION_DENIED" in error_str:
+                print(f"[Index] ❌ Permission denied! API key may not have file search permissions.")
+                break  # Don't retry - permission issue
+            
+            if "400" in error_str or "INVALID" in error_str:
+                print(f"[Index] ❌ Invalid request - file format may not be supported or file is corrupted.")
+                break  # Don't retry - bad request
             
             # Check if it's a retryable 500 error
             if "500" in error_str or "INTERNAL" in error_str:
@@ -341,6 +462,11 @@ def index_document_to_knowledge_base(
                     print(f"[Index] ⚠️ Server error (500), retrying in {wait_time}s...")
                     time.sleep(wait_time)
                     continue
+                else:
+                    print(f"[Index] ❌ 500 error persists. Possible causes:")
+                    print(f"         - Knowledge Store ID may be invalid: {store_id}")
+                    print(f"         - File format (.doc) may have parsing issues")
+                    print(f"         - Gemini File Search service may be down")
             
             # Non-retryable error or max retries reached
             break
@@ -356,7 +482,48 @@ def index_document_to_knowledge_base(
         except Exception:
             pass
     
-    return f"Failed to index document: {str(last_error)}. This may be a temporary server issue - you can try again later."
+    # Provide specific guidance based on error type
+    error_str = str(last_error)
+    if "500" in error_str or "INTERNAL" in error_str:
+        return (
+            f"Failed to index document due to a server error (500 INTERNAL). "
+            f"Possible causes:\n"
+            f"1. The Knowledge Store may not exist or the ID is invalid\n"
+            f"2. The file format (.doc) may have parsing issues - try converting to .docx or .pdf\n"
+            f"3. The Gemini File Search service may be temporarily unavailable\n\n"
+            f"You can still help the user by reading the document directly using Composio tools."
+        )
+    elif "404" in error_str or "NOT_FOUND" in error_str:
+        return (
+            f"Failed to index document: Knowledge Store not found. "
+            f"There was an issue accessing your personal Knowledge Store. "
+            f"Please try again or contact support."
+        )
+    elif "403" in error_str or "PERMISSION" in error_str:
+        return (
+            f"Failed to index document: Permission denied. "
+            f"The API key does not have permission to upload to the Knowledge Store."
+        )
+    else:
+        return f"Failed to index document: {str(last_error)}. This may be a temporary server issue - you can try again later."
+
+
+def clear_user_store_cache(user_id: str = None):
+    """
+    Clears the Knowledge Store cache for a user or all users.
+    
+    Args:
+        user_id: Specific user to clear cache for, or None to clear all
+    """
+    global _user_store_cache
+    
+    if user_id:
+        if user_id in _user_store_cache:
+            del _user_store_cache[user_id]
+            print(f"[RAG] 🗑️ Cleared store cache for user: {user_id}")
+    else:
+        _user_store_cache.clear()
+        print("[RAG] 🗑️ Cleared all store caches")
 
 
 # Define the ADK Tools
