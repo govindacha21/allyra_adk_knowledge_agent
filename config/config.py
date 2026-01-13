@@ -7,10 +7,9 @@ from dotenv import load_dotenv
 # Load environment variables from the project .env
 load_dotenv()
 
-GEMINI_KNOWLEDGE_STORE_ID = os.getenv("GEMINI_KNOWLEDGE_STORE_ID")
-if not GEMINI_KNOWLEDGE_STORE_ID:
-    # Warning instead of Error, so app can start even if RAG isn't fully set up yet
-    print("WARNING: GEMINI_KNOWLEDGE_STORE_ID is not set. File Search will fail.")
+# Note: Knowledge Stores are now user-specific (per user_id)
+# Each user gets their own isolated Knowledge Store created on-demand
+# No global GEMINI_KNOWLEDGE_STORE_ID is needed anymore
 
 COMPOSIO_API_KEY = os.getenv("COMPOSIO_API_KEY")
 if not COMPOSIO_API_KEY:

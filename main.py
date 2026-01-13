@@ -57,15 +57,22 @@ if os.path.exists(service_account_path):
         logger.info(f"📁 GOOGLE_APPLICATION_CREDENTIALS already set, service account available at: {service_account_path}")
     
     # Try to read project_id from service account key if GOOGLE_CLOUD_PROJECT is not set
+    # Also validate the JSON file is valid
     if not os.environ.get("GOOGLE_CLOUD_PROJECT"):
         try:
             import json
-            with open(service_account_path, 'r') as f:
+            with open(service_account_path, 'r', encoding='utf-8') as f:
                 sa_data = json.load(f)
                 project_id = sa_data.get('project_id')
                 if project_id:
                     os.environ["GOOGLE_CLOUD_PROJECT"] = project_id
                     logger.info(f"📁 Set GOOGLE_CLOUD_PROJECT from service account: {project_id}")
+                else:
+                    logger.warning("⚠️  Service account key does not contain project_id")
+        except json.JSONDecodeError as e:
+            logger.error(f"❌ Invalid JSON in service account key file: {e}")
+            logger.error(f"   File: {service_account_path}")
+            logger.error(f"   Please check the file format and ensure it's valid JSON")
         except Exception as e:
             logger.warning(f"⚠️  Could not read project_id from service account key: {e}")
 elif not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
