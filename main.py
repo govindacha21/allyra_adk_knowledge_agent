@@ -34,13 +34,18 @@ from google.genai import types
 from agent.agent import get_agent_for_user, clear_agent_cache
 from config.config import DATABASE_URL, GEMINI_API_KEY
 
-# Configure Logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
+# Configure Logging - use explicit handler to ensure logs appear with uvicorn
 logger = logging.getLogger("KnowledgeAgent")
+logger.setLevel(logging.INFO)
+# Remove any existing handlers to avoid duplicates
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.INFO)
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+# Prevent propagation to root logger to avoid duplicate logs
+logger.propagate = False
 
 # Load Env
 load_dotenv()
@@ -376,6 +381,14 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     """
     user_id = sanitize_vertex_id(request.user_id)
     
+    # Log incoming request details
+    logger.info("=" * 60)
+    logger.info("[REQUEST] Incoming chat request")
+    logger.info(f"[REQUEST] user_id: {request.user_id} -> sanitized: {user_id}")
+    logger.info(f"[REQUEST] session_id: {request.session_id}")
+    logger.info(f"[REQUEST] query length: {len(request.query)} chars")
+    logger.info(f"[REQUEST] query: {request.query}")
+    
     # For VertexAiSessionService, we can't provide our own session_id
     # Vertex AI generates them automatically
     session_id = request.session_id.strip() if request.session_id and request.session_id.strip() else None
@@ -385,13 +398,16 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     
     # 1. Initialize Runner
     try:
+        logger.info(f"[RUNNER] Initializing runner for user: {user_id}")
         runner = get_runner_for_request(user_id)
+        logger.info(f"[RUNNER] Runner initialized successfully")
     except Exception as e:
-        print(f"❌ [Runner] Init Failed: {e}")
+        logger.error(f"[RUNNER] Init Failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Agent initialization failed")
 
     # 2. Handle Session
     if isinstance(_session_service, VertexAiSessionService):
+        logger.info(f"[SESSION] Using VertexAiSessionService")
         if session_id:
             # Try to get existing session
             try:
@@ -400,15 +416,16 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
                     user_id=user_id,
                     session_id=session_id
                 )
-                print(f"[Session] Using existing session: {session_id}")
+                logger.info(f"[SESSION] Retrieved existing session: {session_id}")
             except Exception as e:
                 # Session doesn't exist, create new one
+                logger.info(f"[SESSION] Session {session_id} not found, creating new one")
                 session = await _session_service.create_session(
                     app_name=APP_NAME,
                     user_id=user_id,
                 )
                 session_id = session.id
-                print(f"✨ Created New Session: {session_id}")
+                logger.info(f"[SESSION] Created new session: {session_id}")
         else:
             # No session_id provided, create new session
             try:
@@ -417,17 +434,18 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
                     user_id=user_id,
                 )
                 session_id = session.id
-                print(f"✨ Created New Session: {session_id}")
+                logger.info(f"[SESSION] Created new session: {session_id}")
             except Exception as e:
-                print(f"❌ [Session] Create Error: {e}")
+                logger.error(f"[SESSION] Create Error: {e}", exc_info=True)
                 raise HTTPException(status_code=500, detail=f"Failed to create session: {e}")
     else:
         # Non-Vertex AI session service (InMemory, Database)
+        logger.info(f"[SESSION] Using non-Vertex session service: {type(_session_service).__name__}")
         if not session_id:
             session_id = generate_vertex_session_id()
-            print(f"✨ Created New Session: {session_id}")
+            logger.info(f"[SESSION] Generated new session_id: {session_id}")
         else:
-            print(f"[Session] Using existing session: {session_id}")
+            logger.info(f"[SESSION] Using provided session_id: {session_id}")
         try:
             session = await _session_service.get_session(
                 app_name=APP_NAME,
@@ -440,7 +458,11 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
                     user_id=user_id,
                     session_id=session_id
                 )
+                logger.info(f"[SESSION] Created new session: {session_id}")
+            else:
+                logger.info(f"[SESSION] Retrieved existing session: {session_id}")
         except Exception as e:
+            logger.info(f"[SESSION] Session not found, creating new: {e}")
             session = await _session_service.create_session(
                 app_name=APP_NAME,
                 user_id=user_id,
@@ -448,11 +470,15 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
             )
 
     # 3. Execute Run
-    print(f"[Chat] User: {user_id}, Session: {session_id}")
-    print(f"[Chat] Query: {query_preview}")
+    logger.info("-" * 40)
+    logger.info(f"[EXECUTION] Starting ADK Runner")
+    logger.info(f"[EXECUTION] user_id: {user_id}")
+    logger.info(f"[EXECUTION] session_id: {session_id}")
+    logger.info(f"[EXECUTION] query_preview: {query_preview}")
     
     response_text = ""
     tool_calls_made = []
+    events_received = 0
     
     try:
         async for event in runner.run_async(
@@ -460,54 +486,74 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
             session_id=session_id,
             new_message=types.Content(role="user", parts=[types.Part(text=request.query)])
         ):
+            events_received += 1
+            logger.info(f"[EVENT #{events_received}] Type: {type(event).__name__}, is_final: {event.is_final_response()}")
+            
             # Log tool calls
             if hasattr(event, 'content') and event.content:
-                for part in event.content.parts:
+                logger.info(f"[EVENT #{events_received}] Content role: {event.content.role if hasattr(event.content, 'role') else 'N/A'}")
+                logger.info(f"[EVENT #{events_received}] Parts count: {len(event.content.parts) if event.content.parts else 0}")
+                
+                for idx, part in enumerate(event.content.parts):
                     if hasattr(part, 'function_call') and part.function_call:
                         tool_name = part.function_call.name
+                        tool_args = part.function_call.args if hasattr(part.function_call, 'args') else {}
                         tool_calls_made.append(tool_name)
-                        print(f"[Tool] Calling: {tool_name}")
+                        logger.info(f"[TOOL CALL] Function: {tool_name}")
+                        logger.info(f"[TOOL CALL] Arguments: {tool_args}")
                     
                     if hasattr(part, 'function_response') and part.function_response:
                         tool_name = part.function_response.name
-                        response_preview = str(part.function_response.response)[:100]
-                        print(f"[Tool] {tool_name} Response: {response_preview}...")
+                        tool_response = part.function_response.response
+                        response_str = str(tool_response)
+                        logger.info(f"[TOOL RESPONSE] Function: {tool_name}")
+                        logger.info(f"[TOOL RESPONSE] Response length: {len(response_str)} chars")
+                        logger.info(f"[TOOL RESPONSE] Response preview: {response_str[:500]}...")
+                    
+                    if hasattr(part, 'text') and part.text:
+                        logger.info(f"[EVENT #{events_received}] Part[{idx}] text length: {len(part.text)} chars")
             
             # Capture final response
             if event.is_final_response() and event.content:
+                logger.info(f"[FINAL RESPONSE] Capturing final response")
                 for part in event.content.parts:
                     if hasattr(part, 'text') and part.text:
                         response_text += part.text
         
-        # Log response preview
-        response_preview = response_text[:100] + "..." if len(response_text) > 100 else response_text
-        print(f"[Chat] Response: {response_preview}")
+        # Log response summary
+        logger.info("-" * 40)
+        logger.info(f"[RESPONSE] Events received: {events_received}")
+        logger.info(f"[RESPONSE] Tools called: {tool_calls_made}")
+        logger.info(f"[RESPONSE] Response length: {len(response_text)} chars")
+        logger.info(f"[RESPONSE] Full response: {response_text}")
         
         # 4. Background Tasks (Memory Consolidation)
         if _memory_service:
+            logger.info(f"[MEMORY] Scheduling background memory save for session: {session_id}")
             background_tasks.add_task(save_memory_background, session_id, user_id)
 
     except Exception as e:
         error_str = str(e)
-        print(f"❌ [Execution] Error: {error_str}")
+        logger.error(f"[EXECUTION ERROR] {error_str}", exc_info=True)
         
         # Handle specific error types with user-friendly messages
         if "503" in error_str or "overloaded" in error_str.lower() or "UNAVAILABLE" in error_str:
-            print("[Execution] ⚠️ Model overloaded - suggesting retry")
+            logger.warning("[EXECUTION] Model overloaded - returning 503")
             raise HTTPException(
                 status_code=503, 
                 detail="The AI model is temporarily overloaded. Please try again in a few seconds."
             )
         elif "429" in error_str or "rate limit" in error_str.lower() or "quota" in error_str.lower():
-            print("[Execution] ⚠️ Rate limit hit")
+            logger.warning("[EXECUTION] Rate limit hit - returning 429")
             raise HTTPException(
                 status_code=429, 
                 detail="Rate limit exceeded. Please wait a moment before trying again."
             )
         else:
-            logger.error(f"Execution Error: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
+    logger.info(f"[COMPLETE] Returning response to client, session_id: {session_id}")
+    logger.info("=" * 60)
     return ChatResponse(response=response_text, session_id=session_id)
 
 
