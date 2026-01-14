@@ -129,9 +129,9 @@ WORKFLOW:
    - IMMEDIATELY search cloud storage using COMPOSIO tools
    - Search Google Drive, OneDrive, and SharePoint for the file
    - If document found in cloud storage:
-     a) Get the file's download URL (webContentLink, downloadUrl, or similar)
+     a) Get the file's DOWNLOAD URL (see URL rules below)
      b) ⚠️ MANDATORY: Call index_document_to_knowledge_base with:
-        - file_path_or_url: The download URL
+        - file_path_or_url: The DOWNLOAD URL (NOT the view link!)
         - display_name: The file name (e.g., "Govinda.pdf")
         - source: "google_drive", "onedrive", or "sharepoint"
      c) After indexing succeeds, call search_knowledge_base AGAIN with the original query
@@ -140,12 +140,24 @@ WORKFLOW:
 4. ONLY if not found in BOTH Knowledge Base AND cloud storage:
    - Inform the user the document could not be found
 
+⚠️ CRITICAL URL RULES (MUST FOLLOW):
+- Google Drive:
+  * ❌ NEVER use webViewLink (contains "/view") - this returns HTML, not the file!
+  * ✅ ALWAYS use webContentLink for download (contains "download")
+  * ✅ OR use GOOGLEDRIVE_GET_FILE_CONTENT or GOOGLEDRIVE_DOWNLOAD_FILE action
+  * If webContentLink is not available, call GOOGLEDRIVE_DOWNLOAD_FILE with the file ID
+- OneDrive:
+  * ✅ Use @microsoft.graph.downloadUrl or downloadUrl
+- SharePoint:
+  * ✅ Use the download URL from file metadata
+
 ⚠️ CRITICAL INDEXING RULE (MUST FOLLOW):
 - When you find a file in cloud storage, ALWAYS TRY TO INDEX IT FIRST:
-  1. Get the file's download URL (use COMPOSIO to get webContentLink or downloadUrl)
-  2. Call index_document_to_knowledge_base(file_path_or_url=<download_url>, display_name=<filename>)
-  3. If indexing SUCCEEDS: Call search_knowledge_base AGAIN with the original query
-  4. Return the answer from the Knowledge Base
+  1. Get the file's DOWNLOAD URL (NOT view link!) using COMPOSIO
+  2. For Google Drive: Request fields including 'webContentLink' or use download action
+  3. Call index_document_to_knowledge_base(file_path_or_url=<download_url>, display_name=<filename>)
+  4. If indexing SUCCEEDS: Call search_knowledge_base AGAIN with the original query
+  5. Return the answer from the Knowledge Base
 
 ⚠️ FALLBACK RULE (ONLY IF INDEXING FAILS):
 - If index_document_to_knowledge_base returns an error (e.g., "500 INTERNAL", "Failed to index"):

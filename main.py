@@ -333,6 +333,53 @@ async def save_memory_background(session_id: str, user_id: str):
         except Exception as e:
             print(f"⚠️ [Memory] Failed to save: {e}")
 
+
+async def format_response_as_markdown(response_text: str) -> str:
+    """
+    Post-process the agent's response to ensure proper Markdown formatting.
+    Uses Gemini to clean up and format the response.
+    """
+    if not response_text or len(response_text.strip()) < 10:
+        return response_text
+    
+    try:
+        from google import genai
+        
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        
+        format_prompt = f"""Convert the following text into clean, well-formatted Markdown. 
+
+Rules:
+1. Use proper Markdown syntax (## for headings, - or * for bullets, **bold**, *italic*, etc.)
+2. Structure the content with appropriate headings if the content is long
+3. Use bullet points or numbered lists where appropriate
+4. Keep the original meaning and content intact - do not add or remove information
+5. If the text is already well-formatted, return it as-is with minimal changes
+6. Do not add any preamble like "Here is the formatted text" - just return the formatted content
+7. Preserve any citations or source references
+
+Text to format:
+{response_text}
+
+Formatted Markdown:"""
+
+        result = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=format_prompt
+        )
+        
+        formatted_text = result.text
+        if formatted_text and len(formatted_text.strip()) > 0:
+            logger.info(f"[FORMAT] Response formatted as Markdown ({len(response_text)} -> {len(formatted_text)} chars)")
+            return formatted_text.strip()
+        else:
+            return response_text
+            
+    except Exception as e:
+        logger.warning(f"[FORMAT] Failed to format response as Markdown: {e}")
+        return response_text
+
+
 # --- Endpoints ---
 
 @app.get("/")
@@ -552,9 +599,12 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
         else:
             raise HTTPException(status_code=500, detail=str(e))
 
+    # 5. Format response as proper Markdown
+    formatted_response = await format_response_as_markdown(response_text)
+    
     logger.info(f"[COMPLETE] Returning response to client, session_id: {session_id}")
     logger.info("=" * 60)
-    return ChatResponse(response=response_text, session_id=session_id)
+    return ChatResponse(response=formatted_response, session_id=session_id)
 
 
 @app.post("/api/upload")
@@ -605,8 +655,11 @@ async def upload_endpoint(
         logger.error(f"Upload Error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
+    # Format response as proper Markdown
+    formatted_response = await format_response_as_markdown(response_text)
+
     return {
-        "response": response_text,
+        "response": formatted_response,
         "session_id": session_id,
         "files_processed": len(files)
     }
