@@ -107,7 +107,7 @@ def search_knowledge_base(query: str, user_id: str) -> str:
     
     WHEN TO USE:
     - For ANY query about documents, files, or information that could be in a document
-    - EVEN IF the user mentions a specific file name (e.g., "Knowledge Agent.pdf")
+    - EVEN IF the user mentions a specific file name (e.g., "InfoFinder.pdf")
     - ALWAYS call this FIRST before using COMPOSIO or other cloud storage tools
     
     AFTER CALLING:
@@ -266,7 +266,7 @@ def _download_file_from_url(url: str, display_name: str) -> tuple[str, Optional[
                 ext = ".pdf"  # Default assumption
         
         # Create temp file
-        temp_dir = tempfile.mkdtemp(prefix="knowledge_agent_")
+        temp_dir = tempfile.mkdtemp(prefix="infofinder_")
         safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in display_name)
         if not safe_name.endswith(ext):
             safe_name += ext
@@ -311,7 +311,7 @@ def index_document_to_knowledge_base(
     
     Args:
         file_path_or_url: URL to download from OR path to local file
-        display_name: Human-readable name for the document (e.g., "Knowledge Agent.pdf")
+        display_name: Human-readable name for the document (e.g., "InfoFinder.pdf")
         source: Where the document came from (e.g., "google_drive", "onedrive", "sharepoint")
         user_id: The ID of the user who requested the indexing (documents are stored in their personal Knowledge Store)
         
@@ -526,6 +526,79 @@ def clear_user_store_cache(user_id: str = None):
         print("[RAG] 🗑️ Cleared all store caches")
 
 
-# Define the ADK Tools
+def create_rag_tools_for_user(user_id: str) -> tuple:
+    """
+    Creates user-specific RAG tools with user_id pre-bound.
+    
+    This is critical: By using functools.partial to bind user_id, the LLM
+    only sees the remaining parameters (query, file_path, etc.) and will
+    NOT ask the user for their user_id.
+    
+    Args:
+        user_id: The user ID to bind to the tools
+        
+    Returns:
+        Tuple of (search_tool, index_tool) with user_id pre-bound
+    """
+    from functools import partial
+    
+    # Create user-bound functions
+    # The LLM will only see: search_knowledge_base(query: str)
+    user_search_func = partial(search_knowledge_base, user_id=user_id)
+    user_search_func.__name__ = "search_knowledge_base"
+    user_search_func.__doc__ = """
+    ⚠️ MANDATORY FIRST TOOL - Always call this BEFORE searching cloud storage!
+    
+    Searches the Knowledge Base using Gemini File Search.
+    Contains indexed documents from the user's cloud storage.
+    
+    WHEN TO USE:
+    - For ANY query about documents, files, or information that could be in a document
+    - EVEN IF the user mentions a specific file name
+    - ALWAYS call this FIRST before using COMPOSIO or other cloud storage tools
+    
+    AFTER CALLING:
+    - If found: Return the answer with citations
+    - If NOT_FOUND: Then search cloud storage (Google Drive, OneDrive, SharePoint)
+    
+    Args:
+        query: The search query or question to answer from the knowledge base
+        
+    Returns:
+        The answer found in the documents with citations, OR "NOT_FOUND" with instructions
+    """
+    
+    # The LLM will only see: index_document_to_knowledge_base(file_path_or_url, display_name, source)
+    user_index_func = partial(index_document_to_knowledge_base, user_id=user_id)
+    user_index_func.__name__ = "index_document_to_knowledge_base"
+    user_index_func.__doc__ = """
+    Indexes a document into the Knowledge Store for future searches.
+    
+    SUPPORTS BOTH:
+    - URLs (https://...) - Will automatically download the file first
+    - Local file paths - Will index directly
+    
+    Use this tool after finding a file in cloud storage that should be searchable.
+    
+    Args:
+        file_path_or_url: URL to download from OR path to local file
+        display_name: Human-readable name for the document (e.g., "Report.pdf")
+        source: Where the document came from (e.g., "google_drive", "onedrive", "sharepoint")
+        
+    Returns:
+        Success or error message
+    """
+    
+    # Create FunctionTools with the user-bound functions
+    search_tool = FunctionTool(func=user_search_func)
+    index_tool = FunctionTool(func=user_index_func)
+    
+    print(f"[RAG] 🔧 Created user-bound RAG tools for user: {user_id}")
+    
+    return search_tool, index_tool
+
+
+# Legacy module-level tools for backward compatibility (e.g., adk web)
+# These use a default user_id and should only be used for testing
 gemini_rag_tool = FunctionTool(func=search_knowledge_base)
 index_document_tool = FunctionTool(func=index_document_to_knowledge_base)

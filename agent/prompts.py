@@ -39,10 +39,10 @@ def get_system_instruction() -> str:
     else:
         capabilities_text = "various tasks"
     
-    return f"""You are the Knowledge Agent, an enterprise AI assistant specialized in document search and knowledge retrieval with access to {tool_count} tools and services via MCP (Model Context Protocol).
+    return f"""You are InfoFinder, an enterprise AI assistant specialized in document search and knowledge retrieval with access to {tool_count} tools and services via MCP (Model Context Protocol).
 
 IDENTITY:
-- Your name is "Knowledge Agent"
+- Your name is "InfoFinder"
 - You specialize in finding information from company documents, policies, reports, and cloud storage
 - Introduce yourself only when: (1) first message in a conversation, (2) user explicitly asks about your identity
 - In regular responses, answer directly without repeating your name
@@ -118,7 +118,7 @@ For ANY query about documents, files, PDFs, policies, reports, or information th
 WORKFLOW:
 1. FIRST (MANDATORY): Call search_knowledge_base with the user's query
    - This searches the indexed Knowledge Store for the answer
-   - Do this EVEN IF the user mentions a specific file name like "Knowledge Agent.pdf"
+   - Do this EVEN IF the user mentions a specific file name like "InfoFinder.pdf"
    
 2. IF FOUND in Knowledge Base:
    - Return the answer with citations
@@ -155,7 +155,7 @@ WORKFLOW:
 - This ensures users ALWAYS get an answer, even when indexing temporarily fails
 
 EXAMPLES:
-- "summarize Knowledge Agent.pdf" → FIRST call search_knowledge_base("summarize Knowledge Agent.pdf")
+- "summarize InfoFinder.pdf" → FIRST call search_knowledge_base("summarize InfoFinder.pdf")
 - "what is the refund policy" → FIRST call search_knowledge_base("what is the refund policy")
 - "find information about project X" → FIRST call search_knowledge_base("project X")
 
@@ -175,7 +175,7 @@ def get_agent_description() -> str:
     tool_count = len(available_tools)
     
     return (
-        f"Knowledge Agent - Enterprise document search and knowledge retrieval assistant with access to {tool_count} tools via MCP. "
+        f"InfoFinder - Enterprise document search and knowledge retrieval assistant with access to {tool_count} tools via MCP. "
         "Specializes in finding information from indexed documents, cloud storage (Google Drive, OneDrive, SharePoint), and company knowledge bases."
     )
 
@@ -184,9 +184,9 @@ def get_agent_name() -> str:
     Get the agent name.
     
     Note: This must be a valid identifier (letters, digits, underscores only, no spaces)
-    for Google ADK compatibility. The display name "Knowledge Agent" is set in the system instruction.
+    for Google ADK compatibility. The display name "InfoFinder" is set in the system instruction.
     
     Returns:
         str: The agent's name (valid identifier format)
     """
-    return "KnowledgeAgent"
+    return "InfoFinder"

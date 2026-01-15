@@ -1,6 +1,6 @@
-# Allyra ADK Knowledge Agent
+# Allyra ADK InfoFinder
 
-A FastAPI-based Knowledge Agent powered by Google ADK (Agent Development Kit).
+A FastAPI-based InfoFinder powered by Google ADK (Agent Development Kit).
 
 ## Features
 

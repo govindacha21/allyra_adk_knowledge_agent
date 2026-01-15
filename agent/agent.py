@@ -9,8 +9,8 @@ from google.adk.agents import Agent
 from .composio_mcp import create_mcp_toolset
 from .prompts import get_system_instruction, get_agent_description, get_agent_name
 
-
-from tools.gemini_rag import gemini_rag_tool, index_document_tool
+# Import the factory function for user-bound tools (NOT the module-level tools)
+from tools.gemini_rag import create_rag_tools_for_user
 
 # Cache for agents per user_id
 _agent_cache: dict[str, Agent] = {}
@@ -24,7 +24,10 @@ def get_agent_for_user(user_id: str) -> Agent:
     Get or create an agent for a specific user_id.
     
     Agents are cached per user_id to avoid recreating them. Each user gets
-    their own agent instance with isolated tool sessions.
+    their own agent instance with isolated tool sessions AND user-bound RAG tools.
+    
+    The RAG tools (search_knowledge_base, index_document_to_knowledge_base) are
+    created with user_id pre-bound, so the LLM doesn't need to ask for user_id.
     
     Args:
         user_id: The user ID to create/get agent for
@@ -44,18 +47,23 @@ def get_agent_for_user(user_id: str) -> Agent:
     mcp_toolset = create_mcp_toolset(user_id=user_id)
     print(f"[Agent] ✅ MCP Toolset ready (Google Drive, OneDrive, SharePoint)")
     
+    # Create user-bound RAG tools (user_id is pre-bound, hidden from LLM)
+    print(f"[Agent] Creating user-bound RAG tools...")
+    rag_search_tool, rag_index_tool = create_rag_tools_for_user(user_id)
+    print(f"[Agent] ✅ RAG tools ready (user_id pre-bound)")
+    
     # Get system instruction and metadata
     system_instruction = get_system_instruction()
     agent_description = get_agent_description()
     agent_name = get_agent_name()
     
-    # Create ADK agent with MCP Toolset
+    # Create ADK agent with MCP Toolset and user-bound RAG tools
     agent = Agent(
         name=agent_name,
         model=AGENT_MODEL,
         description=agent_description,
         instruction=system_instruction,
-        tools=[mcp_toolset, gemini_rag_tool, index_document_tool],
+        tools=[mcp_toolset, rag_search_tool, rag_index_tool],
     )
     
     print(f"[Agent] ✅ Agent created: {agent_name} (Model: {AGENT_MODEL})")

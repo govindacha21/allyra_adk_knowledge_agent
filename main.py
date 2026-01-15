@@ -1,7 +1,7 @@
 """
-Knowledge Agent - FastAPI Application
+InfoFinder - FastAPI Application
 
-Production entry point for the Allyra Knowledge Agent.
+Production entry point for the Allyra InfoFinder.
 Integrates Google ADK Runners, Session Management, and Memory Services.
 """
 
@@ -35,7 +35,7 @@ from agent.agent import get_agent_for_user, clear_agent_cache
 from config.config import DATABASE_URL, GEMINI_API_KEY
 
 # Configure Logging - use explicit handler to ensure logs appear with uvicorn
-logger = logging.getLogger("KnowledgeAgent")
+logger = logging.getLogger("InfoFinder")
 logger.setLevel(logging.INFO)
 # Remove any existing handlers to avoid duplicates
 if not logger.handlers:
@@ -93,7 +93,7 @@ VERTEX_AI_LOCATION = os.getenv("VERTEX_AI_LOCATION", "us-central1")
 VERTEX_AI_AGENT_ENGINE_ID = os.getenv("VERTEX_AI_AGENT_ENGINE_ID")
 
 # App name must be Vertex AI compatible: lowercase, letters, numbers, hyphens only
-APP_NAME = "allyra-knowledge-agent"
+APP_NAME = "allyra-infofinder"
 
 
 # --- Middleware ---
@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI):
     
     print("")
     print("=" * 60)
-    print("🚀 Initializing Knowledge Agent Infrastructure...")
+    print("🚀 Initializing InfoFinder Infrastructure...")
     print("=" * 60)
     print(f"   Model: gemini-2.5-flash")
     print(f"   Tools Configured: {len(get_all_toolkit_objects())} (Google Drive, OneDrive, SharePoint, RAG)")
@@ -210,7 +210,7 @@ async def lifespan(app: FastAPI):
         print(f"⚠️  Memory Bank: DISABLED")
     
     print("=" * 60)
-    print("✅ Knowledge Agent Ready!")
+    print("✅ InfoFinder Ready!")
     print("=" * 60)
     print("")
 
@@ -223,7 +223,7 @@ async def lifespan(app: FastAPI):
 # --- FastAPI App Setup ---
 
 app = FastAPI(
-    title="Allyra Knowledge Agent",
+    title="Allyra InfoFinder",
     description="Enterprise RAG Agent with Composio & Gemini File Search",
     version="2.0.0",
     lifespan=lifespan
@@ -339,7 +339,7 @@ async def save_memory_background(session_id: str, user_id: str):
 async def root():
     return {
         "status": "online",
-        "agent": "Knowledge Agent",
+        "agent": "InfoFinder",
         "storage": type(_session_service).__name__,
         "memory_service": type(_memory_service).__name__ if _memory_service else "Disabled"
     }
