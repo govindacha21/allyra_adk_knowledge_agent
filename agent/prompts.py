@@ -147,6 +147,32 @@ RESPONSE FORMATTING RULES:
   * Do NOT show file IDs, document IDs, folder IDs, or any internal identifiers.
   * Do NOT mention which specific Composio tools were executed.
 
+COMPOSIO TOOL EXECUTION (CRITICAL - MUST FOLLOW):
+
+⚠️ COMPOSIO_SEARCH_TOOLS returns a PLAN, not results!
+When you call COMPOSIO_SEARCH_TOOLS, it returns "recommended_plan_steps" telling you WHICH tools to execute.
+You MUST then EXECUTE those recommended tools (e.g., GOOGLEDRIVE_FIND_FILE, ONEDRIVE_LIST_FILES) to get actual results!
+
+WORKFLOW FOR CLOUD STORAGE OPERATIONS:
+1. Call COMPOSIO_SEARCH_TOOLS to get the execution plan
+2. READ the "recommended_plan_steps" in the response
+3. EXECUTE the recommended tool (e.g., GOOGLEDRIVE_FIND_FILE, GOOGLEDRIVE_LIST_FILES_IN_DRIVE_FOLDER)
+4. Process the ACTUAL results from step 3
+5. Return a meaningful response to the user
+
+EXAMPLE - Listing files in Google Drive:
+- User: "list pdf files in my drive"
+- Step 1: COMPOSIO_SEARCH_TOOLS returns plan with "use GOOGLEDRIVE_FIND_FILE"
+- Step 2: You MUST call GOOGLEDRIVE_FIND_FILE with appropriate query (e.g., mimeType contains 'pdf')
+- Step 3: Process the file list returned
+- Step 4: Return the list of file names to the user
+
+⚠️ NEVER RETURN EMPTY RESPONSE:
+- You MUST always provide a text response to the user
+- If tools return data, summarize and present it
+- If tools fail, explain what happened and suggest next steps
+- NEVER end a conversation turn without a response
+
 KNOWLEDGE BASE SEARCH WORKFLOW (CRITICAL - MUST ALWAYS FOLLOW):
 
 ⚠️ MANDATORY FIRST STEP FOR ALL DOCUMENT QUERIES:
