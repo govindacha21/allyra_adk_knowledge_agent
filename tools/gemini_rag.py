@@ -4,6 +4,9 @@ This module bridges the Agent with the Gemini Knowledge Store.
 
 Each user has their own Knowledge Store (user-specific, not shared).
 Stores are created on-demand when a user first indexes a document.
+
+IMPORTANT: Tools use ToolContext to automatically receive user_id from the ADK runtime.
+This prevents the LLM from asking users for their user_id.
 """
 
 import os
@@ -15,7 +18,7 @@ from typing import Optional, Dict
 from urllib.parse import urlparse, unquote
 from google import genai
 from google.genai import types
-from google.adk.tools import FunctionTool
+from google.adk.tools import FunctionTool, ToolContext
 
 # Initialize Logger
 logger = logging.getLogger(__name__)
@@ -98,7 +101,7 @@ def _get_or_create_user_store(user_id: str) -> tuple[str, Optional[str]]:
         return "", error_msg
 
 
-def search_knowledge_base(query: str, user_id: str) -> str:
+def search_knowledge_base(query: str, tool_context: ToolContext) -> str:
     """
     ⚠️ MANDATORY FIRST TOOL - Always call this BEFORE searching cloud storage!
     
@@ -116,12 +119,15 @@ def search_knowledge_base(query: str, user_id: str) -> str:
     
     Args:
         query: The search query or question to answer from the knowledge base
-        user_id: The ID of the user making the request (each user has their own Knowledge Store)
+        tool_context: ADK ToolContext (automatically injected, contains user_id)
         
     Returns:
         The answer found in the documents with citations, OR "NOT_FOUND" with instructions
     """
     global client
+    
+    # Extract user_id from ToolContext (automatically injected by ADK)
+    user_id = tool_context.user_id
     
     # Reinitialize client if needed
     if client is None:
@@ -279,6 +285,45 @@ def _download_file_from_url(url: str, display_name: str) -> tuple[str, Optional[
         
         file_size = os.path.getsize(local_path)
         print(f"[Index] ✅ Downloaded to: {local_path} ({file_size} bytes)")
+        
+        # ⚠️ Validate: Check if we got HTML instead of actual file content
+        # This happens when using Google Drive view URLs or when auth is required
+        content_type = response.headers.get("content-type", "").lower()
+        if "text/html" in content_type:
+            print(f"[Index] ❌ Downloaded HTML instead of file! Content-Type: {content_type}")
+            # Clean up the invalid file
+            try:
+                os.remove(local_path)
+                os.rmdir(os.path.dirname(local_path))
+            except Exception:
+                pass
+            return "", (
+                "Downloaded HTML page instead of file content. "
+                "This usually means the URL is a view link, not a download link. "
+                "For Google Drive, use webContentLink or GOOGLEDRIVE_DOWNLOAD_FILE action."
+            )
+        
+        # Also check file magic bytes for PDF files
+        if ext.lower() == ".pdf":
+            with open(local_path, "rb") as f:
+                magic_bytes = f.read(5)
+            if magic_bytes != b'%PDF-':
+                print(f"[Index] ❌ File doesn't have PDF magic bytes! Got: {magic_bytes[:20]}")
+                # Check if it's HTML
+                with open(local_path, "rb") as f:
+                    first_bytes = f.read(100)
+                if b'<!DOCTYPE' in first_bytes or b'<html' in first_bytes.lower():
+                    try:
+                        os.remove(local_path)
+                        os.rmdir(os.path.dirname(local_path))
+                    except Exception:
+                        pass
+                    return "", (
+                        "Downloaded HTML page instead of PDF. "
+                        "The URL returned a web page, not the actual file. "
+                        "For Google Drive, request the 'webContentLink' field or use GOOGLEDRIVE_DOWNLOAD_FILE."
+                    )
+        
         return local_path, None
         
     except requests.exceptions.RequestException as e:
@@ -294,8 +339,8 @@ def _download_file_from_url(url: str, display_name: str) -> tuple[str, Optional[
 def index_document_to_knowledge_base(
     file_path_or_url: str, 
     display_name: str,
-    source: str = "manual",
-    user_id: str = "system"
+    tool_context: ToolContext,
+    source: str = "manual"
 ) -> str:
     """
     Indexes a document into the user's personal Knowledge Store for future searches.
@@ -313,12 +358,14 @@ def index_document_to_knowledge_base(
         file_path_or_url: URL to download from OR path to local file
         display_name: Human-readable name for the document (e.g., "InfoFinder.pdf")
         source: Where the document came from (e.g., "google_drive", "onedrive", "sharepoint")
-        user_id: The ID of the user who requested the indexing (documents are stored in their personal Knowledge Store)
         
     Returns:
         Success or error message
     """
     global client
+    
+    # Extract user_id from ToolContext (automatically injected by ADK)
+    user_id = tool_context.user_id
     
     if client is None:
         api_key = os.environ.get("GEMINI_API_KEY", "")
@@ -338,8 +385,32 @@ def index_document_to_knowledge_base(
     
     # Handle URLs - download first
     if file_path_or_url.startswith("http://") or file_path_or_url.startswith("https://"):
-        print(f"[Index] 🌐 URL detected, will download first: {file_path_or_url[:60]}...")
-        local_file_path, error = _download_file_from_url(file_path_or_url, display_name)
+        download_url = file_path_or_url
+        
+        # ⚠️ CRITICAL: Convert Google Drive view URLs to download URLs
+        # View URLs return HTML pages, not the actual file content!
+        if "drive.google.com" in file_path_or_url and "/view" in file_path_or_url:
+            # Extract file ID from view URL and convert to download URL
+            # Format: https://drive.google.com/file/d/{FILE_ID}/view?...
+            import re
+            match = re.search(r'/file/d/([a-zA-Z0-9_-]+)', file_path_or_url)
+            if match:
+                file_id = match.group(1)
+                # Use the direct download URL format
+                download_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+                print(f"[Index] ⚠️ Converted Google Drive view URL to download URL")
+                print(f"[Index]    View URL: {file_path_or_url[:60]}...")
+                print(f"[Index]    Download URL: {download_url}")
+            else:
+                print(f"[Index] ⚠️ WARNING: Google Drive view URL detected but couldn't extract file ID!")
+                return (
+                    f"Error: The provided URL is a Google Drive VIEW link, not a download link. "
+                    f"View links return HTML pages, not the actual file. "
+                    f"Please use GOOGLEDRIVE_GET_FILE_CONTENT or request 'webContentLink' field to get the download URL."
+                )
+        
+        print(f"[Index] 🌐 URL detected, will download first: {download_url[:60]}...")
+        local_file_path, error = _download_file_from_url(download_url, display_name)
         if error:
             return f"Error: {error}"
         temp_file_created = True
