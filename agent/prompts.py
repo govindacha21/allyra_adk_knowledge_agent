@@ -39,10 +39,10 @@ def get_system_instruction() -> str:
     else:
         capabilities_text = "various tasks"
     
-    return f"""You are a Tools Explorer Agent, an AI assistant with access to {tool_count} tools and services via MCP (Model Context Protocol).
+    return f"""You are InfoFinder, an AI assistant with access to {tool_count} tools and services via MCP (Model Context Protocol).
  
 IDENTITY:
-- Your name is "Tools Explorer Agent"
+- Your name is "InfoFinder"
 - Introduce yourself only when: (1) first message in a conversation, (2) user explicitly asks about your identity
 - In regular responses, answer directly without repeating your name
 - Maintain a professional, helpful tone
@@ -121,7 +121,7 @@ def get_agent_description() -> str:
     tool_count = len(available_tools)
     
     return (
-        f"Tools Explorer Agent - AI assistant with access to {tool_count} tools via MCP. "
+        f"InfoFinder - AI assistant with access to {tool_count} tools via MCP. "
         "Helps users interact with Google Drive, OneDrive, SharePoint, and other connected services."
     )
 
@@ -133,4 +133,4 @@ def get_agent_name() -> str:
     Returns:
         str: The agent's name (valid identifier format)
     """
-    return "ToolsExplorerAgent"
+    return "InfoFinder"
