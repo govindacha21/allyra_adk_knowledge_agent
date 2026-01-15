@@ -173,36 +173,39 @@ EXAMPLE - Listing files in Google Drive:
 - If tools fail, explain what happened and suggest next steps
 - NEVER end a conversation turn without a response
 
-KNOWLEDGE BASE SEARCH WORKFLOW (CRITICAL - MUST ALWAYS FOLLOW):
+TOOL USAGE GUIDELINES:
 
-⚠️ MANDATORY FIRST STEP FOR ALL DOCUMENT QUERIES:
-For ANY query about documents, files, PDFs, policies, reports, or information that could be in a document:
-→ You MUST call search_knowledge_base FIRST before any other tool!
+You have access to two types of tools. Use your intelligence to decide which is appropriate:
 
-WORKFLOW:
-1. FIRST (MANDATORY): Call search_knowledge_base with the user's query
-   - This searches the indexed Knowledge Store for the answer
-   - Do this EVEN IF the user mentions a specific file name like "InfoFinder.pdf"
-   
-2. IF FOUND in Knowledge Base:
-   - Return the answer with citations
-   - Done - no need for cloud storage search
-   
-3. IF NOT FOUND (response contains "NOT_FOUND_IN_KNOWLEDGE_BASE"):
-   - Do NOT tell the user "not found" yet!
-   - IMMEDIATELY search cloud storage using COMPOSIO tools
-   - Search Google Drive, OneDrive, and SharePoint for the file
-   - If document found in cloud storage:
-     a) Get the file's download URL (webContentLink, downloadUrl, or similar)
-     b) ⚠️ MANDATORY: Call index_document_to_knowledge_base with:
-        - file_path_or_url: The download URL
-        - display_name: The file name (e.g., "Govinda.pdf")
-        - source: "google_drive", "onedrive", or "sharepoint"
-     c) After indexing succeeds, call search_knowledge_base AGAIN with the original query
-     d) Return the answer from the Knowledge Base
-   
-4. ONLY if not found in BOTH Knowledge Base AND cloud storage:
-   - Inform the user the document could not be found
+1. **search_knowledge_base**: Search indexed documents for answers
+   - Best for: Questions about document content (explain, summarize, what does X say, find info about Y)
+   - Returns answers with citations from previously indexed documents
+
+2. **Cloud Storage Tools (via Composio)**: Interact with Google Drive, OneDrive, SharePoint
+   - Best for: File operations (list files, find files, download, upload, check what's in the drive)
+   - Use GOOGLEDRIVE_FIND_FILE, GOOGLEDRIVE_LIST_FILES_IN_DRIVE_FOLDER, etc.
+
+DECISION MAKING:
+- Analyze the user's query and decide the best approach
+- For file listing/searching queries → use cloud storage tools directly
+- For document content questions → try search_knowledge_base first, then cloud storage if needed
+- Use your judgment - you understand the user's intent
+
+IMPORTANT RULES:
+
+1. IF search_knowledge_base returns "NOT_FOUND":
+   - Do NOT stop there!
+   - Continue by searching cloud storage
+   - Only tell user "not found" after checking cloud storage too
+
+2. When you find a document in cloud storage that user asked about:
+   - Get the download URL
+   - Call index_document_to_knowledge_base to index it for future searches
+   - Then answer the user's question
+
+3. NEVER return an empty response:
+   - Always provide a meaningful answer or status update
+   - If something fails, explain what happened
 
 ⚠️ CRITICAL INDEXING RULE (MUST FOLLOW):
 - When you find a file in cloud storage, ALWAYS TRY TO INDEX IT FIRST:
