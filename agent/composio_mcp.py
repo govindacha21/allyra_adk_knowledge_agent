@@ -34,12 +34,20 @@ def create_mcp_toolset(user_id: str) -> MCPToolset:
     # Create Composio session
     print(f"[Composio] Creating MCP session for user: {user_id}")
     
+    # Get only the registered cloud storage toolkits (excludes Outlook, Calendar, etc.)
+    registered_toolkits = get_all_toolkits()
+    # Filter out non-Composio toolkits (like GEMINI_FILE_SEARCH which is our RAG tool)
+    composio_toolkits = [tk for tk in registered_toolkits if tk not in ['GEMINI_FILE_SEARCH']]
+    
+    print(f"[Composio] Filtering to registered toolkits only: {composio_toolkits}")
+    
     if hasattr(composio, 'create'):
-        session = composio.create(user_id=user_id)
+        # Pass toolkits to restrict to only registered tools (cloud drives only)
+        session = composio.create(user_id=user_id, toolkits=composio_toolkits)
     else:
         session = composio.tool_router.create(
             user_id=user_id,
-            toolkits=get_all_toolkits()
+            toolkits=composio_toolkits
         )
     
     # Extract MCP URL and headers from session
