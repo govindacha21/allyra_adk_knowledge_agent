@@ -101,7 +101,7 @@ def _get_or_create_user_store(user_id: str) -> tuple[str, Optional[str]]:
         return "", error_msg
 
 
-def search_knowledge_base(query: str, tool_context: ToolContext) -> str:
+def search_knowledge_base(query: str, tool_context: ToolContext = None, user_id: str = None) -> str:
     """
     ⚠️ MANDATORY FIRST TOOL - Always call this BEFORE searching cloud storage!
     
@@ -120,14 +120,18 @@ def search_knowledge_base(query: str, tool_context: ToolContext) -> str:
     Args:
         query: The search query or question to answer from the knowledge base
         tool_context: ADK ToolContext (automatically injected, contains user_id)
+        user_id: Optional user_id if called directly (without ToolContext)
         
     Returns:
         The answer found in the documents with citations, OR "NOT_FOUND" with instructions
     """
     global client
     
-    # Extract user_id from ToolContext (automatically injected by ADK)
-    user_id = tool_context.user_id
+    # Extract user_id from ToolContext if not provided directly
+    if user_id is None:
+        if tool_context is None:
+            return "System Error: user_id is required but not provided."
+        user_id = tool_context.user_id
     
     # Reinitialize client if needed
     if client is None:
@@ -339,8 +343,9 @@ def _download_file_from_url(url: str, display_name: str) -> tuple[str, Optional[
 def index_document_to_knowledge_base(
     file_path_or_url: str, 
     display_name: str,
-    tool_context: ToolContext,
-    source: str = "manual"
+    tool_context: ToolContext = None,
+    source: str = "manual",
+    user_id: str = None
 ) -> str:
     """
     Indexes a document into the user's personal Knowledge Store for future searches.
@@ -357,15 +362,20 @@ def index_document_to_knowledge_base(
     Args:
         file_path_or_url: URL to download from OR path to local file
         display_name: Human-readable name for the document (e.g., "InfoFinder.pdf")
+        tool_context: ADK ToolContext (automatically injected, contains user_id)
         source: Where the document came from (e.g., "google_drive", "onedrive", "sharepoint")
+        user_id: Optional user_id if called directly (without ToolContext)
         
     Returns:
         Success or error message
     """
     global client
     
-    # Extract user_id from ToolContext (automatically injected by ADK)
-    user_id = tool_context.user_id
+    # Extract user_id from ToolContext if not provided directly
+    if user_id is None:
+        if tool_context is None:
+            return "Error: user_id is required but not provided."
+        user_id = tool_context.user_id
     
     if client is None:
         api_key = os.environ.get("GEMINI_API_KEY", "")
