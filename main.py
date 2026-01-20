@@ -511,6 +511,62 @@ class RemoveResponse(BaseModel):
     message: str
 
 
+class GetProviderRequest(BaseModel):
+    user_id: str
+    organization_id: str
+
+class GetProviderResponse(BaseModel):
+    success: bool
+    user_id: str
+    organization_id: str
+    provider: Optional[List[str]] = None
+    message: str
+
+
+@app.post("/api/get_provider", response_model=GetProviderResponse)
+async def get_provider_endpoint(request: GetProviderRequest):
+    """
+    Get Provider Configuration Endpoint.
+    
+    Retrieves the provider configuration stored for the given user_id and organization_id.
+    """
+    user_id = sanitize_vertex_id(request.user_id)
+    
+    logger.info(f"[GetProvider] User: {user_id} | Org: {request.organization_id}")
+    
+    try:
+        # Get from cache using user_id and organization_id
+        cache_key = f"{user_id}_{sanitize_vertex_id(request.organization_id)}"
+        
+        if cache_key in _provider_config_cache:
+            cached_config = _provider_config_cache[cache_key]
+            logger.info(f"[GetProvider] ✅ Found in cache: {cached_config}")
+            return GetProviderResponse(
+                success=True,
+                user_id=user_id,
+                organization_id=request.organization_id,
+                provider=cached_config.get("providers", []),
+                message="Provider configuration retrieved successfully"
+            )
+        
+        # Not found in cache
+        logger.info(f"[GetProvider] No provider config found for key: {cache_key}")
+        return GetProviderResponse(
+            success=False,
+            user_id=user_id,
+            organization_id=request.organization_id,
+            provider=None,
+            message=f"No provider configuration found for user '{user_id}' and organization '{request.organization_id}'"
+        )
+        
+    except Exception as e:
+        logger.error(f"[GetProvider] Failed to get provider config: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to retrieve provider configuration: {str(e)}"
+        )
+
+
 @app.post("/api/remove", response_model=RemoveResponse)
 async def remove_endpoint(request: RemoveRequest):
     """
