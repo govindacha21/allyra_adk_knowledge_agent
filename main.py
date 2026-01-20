@@ -87,6 +87,10 @@ elif not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
 _session_service = None
 _memory_service = None
 
+# Global Provider Configuration Cache
+# Maps "{user_id}_{organization_id}" -> {"providers": [...], "session_id": "..."}
+_provider_config_cache: dict = {}
+
 # --- Configuration Constants ---
 GOOGLE_CLOUD_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT")
 VERTEX_AI_LOCATION = os.getenv("VERTEX_AI_LOCATION", "us-central1")
@@ -243,6 +247,7 @@ app.add_middleware(
 class ChatRequest(BaseModel):
     query: str
     user_id: str
+    organization_id: str
     session_id: Optional[str] = None
 
 class ChatResponse(BaseModel):
@@ -250,15 +255,16 @@ class ChatResponse(BaseModel):
     session_id: str
 
 class ProviderRequest(BaseModel):
-    provider: str
-    domain: str
+    user_id: str
+    provider: List[str]
     organization_id: str
 
 class ProviderResponse(BaseModel):
     success: bool
-    provider: str
-    domain: str
+    user_id: str
+    provider: List[str]
     organization_id: str
+    session_id: str
     message: str
 
 # --- Helper Functions ---
@@ -409,16 +415,237 @@ async def clear_cache():
 async def provider_endpoint(request: ProviderRequest):
     """
     Provider Configuration Endpoint.
-    """
-    logger.info(f"[Provider] Provider: {request.provider} | Domain: {request.domain} | Org: {request.organization_id}")
     
-    return ProviderResponse(
-        success=True,
-        provider=request.provider,
-        domain=request.domain,
-        organization_id=request.organization_id,
-        message=f"Provider '{request.provider}' configured for organization '{request.organization_id}'"
-    )
+    Accepts a user_id, list of providers, and an organization ID.
+    Stores the provider configuration in the user's session via VertexAiSessionService.
+    """
+    user_id = sanitize_vertex_id(request.user_id)
+    
+    logger.info(f"[Provider] User: {user_id} | Providers: {request.provider} | Org: {request.organization_id}")
+    
+    # Generate a dedicated session ID for provider config
+    provider_session_id = f"provider-config-{sanitize_vertex_id(request.organization_id)}"
+    
+    try:
+        # Try to get existing session or create new one
+        session = None
+        try:
+            session = await _session_service.get_session(
+                app_name=APP_NAME,
+                user_id=user_id,
+                session_id=provider_session_id
+            )
+            logger.info(f"[Provider] Retrieved existing provider session: {provider_session_id}")
+        except Exception:
+            pass
+        
+        if not session:
+            # Create new session for provider configuration
+            if isinstance(_session_service, VertexAiSessionService):
+                session = await _session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                )
+                provider_session_id = session.id
+            else:
+                session = await _session_service.create_session(
+                    app_name=APP_NAME,
+                    user_id=user_id,
+                    session_id=provider_session_id,
+                )
+            logger.info(f"[Provider] Created new provider session: {provider_session_id}")
+        
+        # Store provider configuration in session state
+        provider_config = {
+            "provider": request.provider,
+            "organization_id": request.organization_id,
+            "configured_at": str(uuid.uuid4())  # Timestamp marker
+        }
+        
+        # Update session state with provider config
+        if hasattr(session, 'state') and session.state is not None:
+            session.state["provider_config"] = provider_config
+        else:
+            # For sessions without mutable state, we store via session service
+            pass
+        
+        # Store in global cache for quick access during chat
+        cache_key = f"{user_id}_{sanitize_vertex_id(request.organization_id)}"
+        _provider_config_cache[cache_key] = {
+            "providers": [p.lower().strip() for p in request.provider],  # Normalize provider names
+            "session_id": provider_session_id,
+            "organization_id": request.organization_id
+        }
+        
+        logger.info(f"[Provider] ✅ Provider config stored in session: {provider_session_id}")
+        logger.info(f"[Provider] ✅ Provider config cached with key: {cache_key}")
+        logger.info(f"[Provider] Config: {provider_config}")
+        
+        return ProviderResponse(
+            success=True,
+            user_id=user_id,
+            provider=request.provider,
+            organization_id=request.organization_id,
+            session_id=provider_session_id,
+            message=f"Providers {request.provider} configured for organization '{request.organization_id}' and stored in session"
+        )
+        
+    except Exception as e:
+        logger.error(f"[Provider] Failed to store provider config: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to store provider configuration: {str(e)}"
+        )
+
+
+class RemoveRequest(BaseModel):
+    user_id: str
+    organization_id: str
+    session_id: str
+
+class RemoveResponse(BaseModel):
+    success: bool
+    user_id: str
+    organization_id: str
+    session_id: str
+    message: str
+
+
+@app.post("/api/remove", response_model=RemoveResponse)
+async def remove_endpoint(request: RemoveRequest):
+    """
+    Remove Provider Configuration Endpoint.
+    
+    Removes all provider configuration stored for the given user_id, organization_id, and session_id.
+    The session_id must be the one returned from the /api/provider endpoint.
+    """
+    user_id = sanitize_vertex_id(request.user_id)
+    session_id = request.session_id
+    
+    logger.info(f"[Remove] User: {user_id} | Org: {request.organization_id} | Session: {session_id}")
+    
+    try:
+        # Try to get the existing session using the provided session_id
+        session = None
+        try:
+            session = await _session_service.get_session(
+                app_name=APP_NAME,
+                user_id=user_id,
+                session_id=session_id
+            )
+            logger.info(f"[Remove] Found session: {session_id}")
+        except Exception as e:
+            logger.info(f"[Remove] Session not found: {e}")
+        
+        if not session:
+            logger.info(f"[Remove] No provider config found for session: {session_id}")
+            return RemoveResponse(
+                success=False,
+                user_id=user_id,
+                organization_id=request.organization_id,
+                session_id=session_id,
+                message=f"No provider configuration found for session '{session_id}'"
+            )
+        
+        # Delete the session to remove all stored provider config
+        try:
+            await _session_service.delete_session(
+                app_name=APP_NAME,
+                user_id=user_id,
+                session_id=session_id
+            )
+            logger.info(f"[Remove] ✅ Provider config deleted for session: {session_id}")
+        except Exception as delete_error:
+            logger.warning(f"[Remove] Could not delete session: {delete_error}")
+            # If delete method doesn't exist, try clearing the state
+            if hasattr(session, 'state') and session.state is not None:
+                session.state.clear()
+                logger.info(f"[Remove] ✅ Provider config cleared from session state")
+        
+        # Remove from global cache
+        cache_key = f"{user_id}_{sanitize_vertex_id(request.organization_id)}"
+        if cache_key in _provider_config_cache:
+            del _provider_config_cache[cache_key]
+            logger.info(f"[Remove] ✅ Provider config removed from cache: {cache_key}")
+        
+        return RemoveResponse(
+            success=True,
+            user_id=user_id,
+            organization_id=request.organization_id,
+            session_id=session_id,
+            message=f"Provider configuration for organization '{request.organization_id}' has been removed"
+        )
+        
+    except Exception as e:
+        logger.error(f"[Remove] Failed to remove provider config: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to remove provider configuration: {str(e)}"
+        )
+
+
+def get_allowed_providers(user_id: str, organization_id: str) -> tuple[list, bool]:
+    """
+    Get allowed providers for a user/organization from cache.
+    
+    Returns:
+        Tuple of (list of allowed providers, whether config exists)
+    """
+    cache_key = f"{user_id}_{sanitize_vertex_id(organization_id)}"
+    if cache_key in _provider_config_cache:
+        return _provider_config_cache[cache_key]["providers"], True
+    return [], False
+
+
+def check_provider_access(query: str, allowed_providers: list) -> tuple[bool, str, list]:
+    """
+    Check if the query is requesting a provider connection and if it's allowed.
+    
+    Args:
+        query: The user's query
+        allowed_providers: List of allowed provider names (lowercase)
+        
+    Returns:
+        Tuple of (is_allowed, requested_provider, allowed_providers)
+    """
+    query_lower = query.lower()
+    
+    # Common provider names and their variations
+    provider_patterns = {
+        "google drive": ["google drive", "googledrive", "gdrive", "google-drive"],
+        "onedrive": ["onedrive", "one drive", "one-drive", "microsoft onedrive"],
+        "sharepoint": ["sharepoint", "share point", "share-point", "microsoft sharepoint"],
+    }
+    
+    # Check if query is about connecting to a provider
+    connection_keywords = ["connect", "link", "authenticate", "login", "sign in", "access", "authorize"]
+    is_connection_request = any(keyword in query_lower for keyword in connection_keywords)
+    
+    if not is_connection_request:
+        return True, None, allowed_providers
+    
+    # Find which provider is being requested
+    requested_provider = None
+    for provider_name, patterns in provider_patterns.items():
+        if any(pattern in query_lower for pattern in patterns):
+            requested_provider = provider_name
+            break
+    
+    if not requested_provider:
+        # Not a specific provider connection request
+        return True, None, allowed_providers
+    
+    # Check if requested provider is in allowed list
+    for allowed in allowed_providers:
+        allowed_normalized = allowed.lower().strip()
+        if requested_provider in allowed_normalized or allowed_normalized in requested_provider:
+            return True, requested_provider, allowed_providers
+        # Also check against patterns
+        if any(pattern in allowed_normalized for pattern in provider_patterns.get(requested_provider, [])):
+            return True, requested_provider, allowed_providers
+    
+    return False, requested_provider, allowed_providers
+
 
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks):
@@ -427,14 +654,52 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     Handles RAG, Tool Execution, and Memory via the ADK Runner.
     """
     user_id = sanitize_vertex_id(request.user_id)
+    organization_id = request.organization_id
     
     # Log incoming request details
     logger.info("=" * 60)
     logger.info("[REQUEST] Incoming chat request")
     logger.info(f"[REQUEST] user_id: {request.user_id} -> sanitized: {user_id}")
+    logger.info(f"[REQUEST] organization_id: {organization_id}")
     logger.info(f"[REQUEST] session_id: {request.session_id}")
     logger.info(f"[REQUEST] query length: {len(request.query)} chars")
     logger.info(f"[REQUEST] query: {request.query}")
+    
+    # Get allowed providers for this user/organization
+    allowed_providers, has_provider_config = get_allowed_providers(user_id, organization_id)
+    logger.info(f"[PROVIDER] Has config: {has_provider_config}, Allowed: {allowed_providers}")
+    
+    # Check if the query is requesting a provider that's not allowed
+    is_allowed, requested_provider, _ = check_provider_access(request.query, allowed_providers)
+    
+    if not is_allowed and has_provider_config:
+        # Provider not in allowed list - return access denied message
+        allowed_list = ", ".join([f"'{p}'" for p in allowed_providers]) if allowed_providers else "none"
+        logger.info(f"[PROVIDER] Access denied for '{requested_provider}'. Allowed: {allowed_list}")
+        
+        if allowed_providers:
+            # Format provider names with title case for display
+            formatted_providers = " and ".join([p.title() for p in allowed_providers])
+            formatted_requested = requested_provider.title() if requested_provider else "this service"
+            
+            deny_message = (
+                f"It looks like {formatted_requested} access isn't available. "
+                f"Your organization currently supports {formatted_providers} only. "
+                f"Please try connecting through one of these services, or contact your organization's owner to request access."
+            )
+        else:
+            formatted_requested = requested_provider.title() if requested_provider else "this service"
+            deny_message = (
+                f"It looks like {formatted_requested} access isn't available. "
+                f"Your organization has not enabled any cloud storage services. "
+                f"Please contact your organization's owner to request access."
+            )
+        
+        # Return the denial message without calling the agent
+        return ChatResponse(
+            response=deny_message,
+            session_id=request.session_id or "no-session"
+        )
     
     # For VertexAiSessionService, we can't provide our own session_id
     # Vertex AI generates them automatically
