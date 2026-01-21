@@ -6,7 +6,7 @@ from composio import Composio
 from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
 from config.config import COMPOSIO_API_KEY
-from tools.registry import get_all_toolkits
+from tools.registry import get_all_toolkits, get_all_toolkit_objects
 
 _composio_client: Composio | None = None
 
@@ -37,40 +37,47 @@ def create_mcp_toolset(user_id: str, allowed_providers: list = None) -> MCPTools
     # Create Composio session
     print(f"[Composio] Creating MCP session for user: {user_id}")
     
-    # Map provider names directly to Composio toolkit format (lowercase, no spaces/underscores)
-    # Composio expects: 'googledrive', 'onedrive', 'sharepoint'
-    provider_to_composio_toolkit = {
-        'google drive': 'googledrive',
-        'onedrive': 'onedrive',
-        'one drive': 'onedrive',
-        'sharepoint': 'sharepoint',
-        'share point': 'sharepoint',
+    # Map provider names to registry toolkit names
+    # The registry has the actual toolkit identifiers: 'googledrive', 'ONE_DRIVE', 'SHARE_POINT'
+    provider_to_tool_name = {
+        'google drive': 'Google Drive',
+        'onedrive': 'OneDrive',
+        'one drive': 'OneDrive',
+        'sharepoint': 'SharePoint',
+        'share point': 'SharePoint',
     }
+    
+    # Get all toolkit objects to look up actual toolkit slugs from registry
+    all_toolkit_objects = get_all_toolkit_objects()
+    tool_name_to_toolkit = {obj['tool_name']: obj['toolkit'] for obj in all_toolkit_objects}
     
     # Determine which toolkits to include
     if allowed_providers:
-        # Normalize provider names and map directly to Composio toolkit format
+        # Normalize provider names and look up toolkit slugs from registry
         normalized_allowed = [p.lower().strip() for p in allowed_providers]
         composio_toolkits = []
         for provider in normalized_allowed:
-            toolkit = provider_to_composio_toolkit.get(provider)
-            if toolkit and toolkit not in composio_toolkits:
-                composio_toolkits.append(toolkit)
-            elif not toolkit:
-                # Fallback: normalize the provider name to Composio format
-                fallback_toolkit = provider.lower().replace(' ', '').replace('_', '')
-                if fallback_toolkit not in composio_toolkits:
-                    composio_toolkits.append(fallback_toolkit)
+            # Map provider name to tool name
+            tool_name = provider_to_tool_name.get(provider)
+            if tool_name:
+                # Look up the actual toolkit slug from registry
+                toolkit_slug = tool_name_to_toolkit.get(tool_name)
+                if toolkit_slug and toolkit_slug not in composio_toolkits:
+                    composio_toolkits.append(toolkit_slug)
+            else:
+                # Fallback: try to find by matching tool_name (case-insensitive)
+                for tool_name, toolkit_slug in tool_name_to_toolkit.items():
+                    if tool_name.lower() == provider and toolkit_slug not in composio_toolkits:
+                        composio_toolkits.append(toolkit_slug)
+                        break
         
-        print(f"[Composio] Filtering to allowed providers only: {allowed_providers} -> Composio toolkits: {composio_toolkits}")
+        print(f"[Composio] Filtering to allowed providers only: {allowed_providers} -> Registry toolkits: {composio_toolkits}")
     else:
         # Get all registered cloud storage toolkits (excludes Outlook, Calendar, etc.)
         registered_toolkits = get_all_toolkits()
         # Filter out non-Composio toolkits (like GEMINI_FILE_SEARCH which is our RAG tool)
-        filtered_toolkits = [tk for tk in registered_toolkits if tk not in ['GEMINI_FILE_SEARCH']]
-        # Normalize to lowercase for Composio
-        composio_toolkits = [tk.lower() for tk in filtered_toolkits]
-        print(f"[Composio] Using all registered toolkits: {filtered_toolkits} -> Composio: {composio_toolkits}")
+        composio_toolkits = [tk for tk in registered_toolkits if tk not in ['GEMINI_FILE_SEARCH']]
+        print(f"[Composio] Using all registered toolkits: {composio_toolkits}")
     
     if hasattr(composio, 'create'):
         # Pass toolkits to restrict to only registered tools (cloud drives only)

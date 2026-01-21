@@ -56,10 +56,26 @@ def get_system_instruction(allowed_providers: list = None) -> str:
         
         allowed_providers_text = ", ".join(provider_display_names)
         # Create toolkit mapping for COMPOSIO_MANAGE_CONNECTIONS
+        # Use actual registry toolkit names: 'googledrive', 'ONE_DRIVE', 'SHARE_POINT'
+        from tools.registry import get_all_toolkit_objects
+        all_toolkit_objects = get_all_toolkit_objects()
+        tool_name_to_toolkit = {obj['tool_name']: obj['toolkit'] for obj in all_toolkit_objects}
+        
+        provider_to_tool_name = {
+            'google drive': 'Google Drive',
+            'onedrive': 'OneDrive',
+            'one drive': 'OneDrive',
+            'sharepoint': 'SharePoint',
+            'share point': 'SharePoint',
+        }
+        
         toolkit_names = []
         for provider in normalized_allowed:
-            toolkit = provider_to_toolkit.get(provider, provider.lower().replace(' ', ''))
-            toolkit_names.append(toolkit)
+            tool_name = provider_to_tool_name.get(provider)
+            if tool_name:
+                toolkit = tool_name_to_toolkit.get(tool_name)
+                if toolkit:
+                    toolkit_names.append(toolkit)
         toolkit_list = ", ".join([f"'{t}'" for t in toolkit_names])
         providers_restriction = f"\n\nIMPORTANT - ALLOWED PROVIDERS:\n- Your organization has enabled the following cloud storage services: {allowed_providers_text}\n- You MUST ONLY connect to or mention these {len(provider_display_names)} provider(s)\n- When connecting drives, connect ALL allowed providers in a SINGLE COMPOSIO_MANAGE_CONNECTIONS call with toolkits: [{toolkit_list}]\n- Do NOT mention or attempt to connect to providers not in this list\n- When asked about available services, mention ONLY these {len(provider_display_names)} service(s): {allowed_providers_text}"
     else:
