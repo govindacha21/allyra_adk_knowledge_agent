@@ -57,7 +57,6 @@ def get_system_instruction(allowed_providers: list = None) -> str:
         allowed_providers_text = ", ".join(provider_display_names)
         # Create toolkit mapping for COMPOSIO_MANAGE_CONNECTIONS
         # Use actual registry toolkit names: 'googledrive', 'ONE_DRIVE', 'SHARE_POINT'
-        from tools.registry import get_all_toolkit_objects
         all_toolkit_objects = get_all_toolkit_objects()
         tool_name_to_toolkit = {obj['tool_name']: obj['toolkit'] for obj in all_toolkit_objects}
         
