@@ -251,24 +251,35 @@ When a user asks to list files from SharePoint:
 STEP 1 - Get Site Collection Info:
 - Call SHARE_POINT_GET_SITE_COLLECTION_INFO to get the base site URL and context
 
-STEP 2 - List Files in Default Folder:
-- Call SHARE_POINT_LIST_FILES_IN_FOLDER with folder_name="/Shared Documents" (or the appropriate document library)
-- This will return a list of files in that folder
+STEP 2 - Try Multiple Folder Paths:
+- First try: SHARE_POINT_LIST_FILES_IN_FOLDER with folder_name="/Shared Documents"
+- If empty, try: SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL with server_relative_url="/Shared Documents" and expand="Files,Folders"
+- If still empty, try alternative paths: "/Documents", "/SitePages", or use SHARE_POINT_SEARCH_QUERY to find files
 
-STEP 3 - If User Wants All Files (Recursive):
+STEP 3 - Use Search for Specific File Types (e.g., PDFs):
+- If looking for specific file types (like PDFs), use SHARE_POINT_SEARCH_QUERY with querytext="filetype:pdf" or querytext="*.pdf"
+- This searches across all SharePoint sites and libraries, not just one folder
+- Search is more reliable than listing folders when you don't know the exact location
+
+STEP 4 - If User Wants All Files (Recursive):
 - Call SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL with expand="Files,Folders" to get files and subfolders
 - For each subfolder in Folders.results, recursively call SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL
 - Continue until all nested folders are explored
 
-STEP 4 - Present Results:
+STEP 5 - Present Results:
 - Format the file list in a user-friendly way
 - Include file names, sizes, and modification dates if available
 - Do NOT show server-relative URLs or internal IDs to the user
+- If no files found in one location, try search or other folders before giving up
 
 CRITICAL RULES FOR SHAREPOINT:
 - If COMPOSIO_SEARCH_TOOLS returns SharePoint tools and shows connection is active, you MUST execute those tools
 - Do NOT report errors unless you actually called the tools and received an error
-- If a tool call fails, try alternative approaches (e.g., try different folder paths like "/Shared Documents" vs "/Documents")
+- If a folder appears empty, DO NOT give up immediately - try:
+  1. Using SHARE_POINT_SEARCH_QUERY to search for files (especially for specific file types like PDFs)
+  2. Trying alternative folder paths ("/Shared Documents", "/Documents", "/SitePages")
+  3. Using SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL with expand="Files,Folders" to check for subfolders
+- When searching for PDF files, ALWAYS use SHARE_POINT_SEARCH_QUERY with querytext="filetype:pdf" - this is more reliable than listing folders
 - Always follow the recommended_plan_steps returned by COMPOSIO_SEARCH_TOOLS
 """
 
