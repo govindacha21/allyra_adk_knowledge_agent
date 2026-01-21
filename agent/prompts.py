@@ -129,25 +129,40 @@ STEP 2 - If NOT FOUND in Knowledge Base:
 - Search cloud storage (Google Drive, OneDrive, SharePoint) for the document
 - Use the appropriate Composio tools to find the file
 
-STEP 3 - If document found in cloud storage:
-- Get the file's download URL (webContentLink or downloadUrl)
-- Call `index_document_to_knowledge_base` with:
-  * file_path_or_url: The download URL
+STEP 3 - If document found in cloud storage, GET THE CORRECT DOWNLOAD URL:
+
+⚠️ CRITICAL - USE THE CORRECT URL FIELD FOR EACH PLATFORM:
+
+For GOOGLE DRIVE:
+- Use `webContentLink` field (direct download URL)
+- Do NOT use `webViewLink` (that's for viewing, not downloading)
+- If webContentLink is missing, use GOOGLEDRIVE_GET_FILE_CONTENT action
+
+For ONEDRIVE / SHAREPOINT:
+- Use `@microsoft.graph.downloadUrl` field (pre-authenticated download URL)
+- ⚠️ NEVER use `webUrl` - it requires authentication and will return 403 FORBIDDEN
+- When calling ONE_DRIVE_SEARCH_ITEMS or ONE_DRIVE_GET_DRIVE_ITEM, include `@microsoft.graph.downloadUrl` in the select parameter
+- Example: select='id,name,@microsoft.graph.downloadUrl'
+- If @microsoft.graph.downloadUrl is not available, use ONE_DRIVE_GET_DRIVE_ITEM_CONTENT action
+
+STEP 4 - Call `index_document_to_knowledge_base` with:
+  * file_path_or_url: The DOWNLOAD URL (not view URL!)
   * display_name: The file name
   * source: "google_drive", "onedrive", or "sharepoint"
 - Wait for indexing to complete
 
-STEP 4 - After indexing:
+STEP 5 - After indexing:
 - Call `search_knowledge_base` AGAIN with the original query
 - Return the answer to the user
 
-STEP 5 - If document NOT found anywhere:
+STEP 6 - If document NOT found anywhere:
 - Only then tell the user: "Sorry, I couldn't find any related documents in the Knowledge Base or your connected cloud storage."
 
 IMPORTANT:
 - Always check Knowledge Base first before searching cloud storage
 - Always index new documents before answering questions about them
 - Never skip the indexing step when you find a document in cloud storage
+- ALWAYS use the correct download URL field for each platform (see STEP 3)
 """
 
 

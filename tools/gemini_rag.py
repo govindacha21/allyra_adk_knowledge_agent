@@ -419,6 +419,34 @@ def index_document_to_knowledge_base(
                     f"Please use GOOGLEDRIVE_GET_FILE_CONTENT or request 'webContentLink' field to get the download URL."
                 )
         
+        # ⚠️ CRITICAL: Detect SharePoint/OneDrive webUrl (view links that require auth)
+        # These URLs look like: https://*.sharepoint.com/personal/*/Documents/*
+        # They require OAuth authentication and will return 403 FORBIDDEN
+        elif "sharepoint.com" in file_path_or_url or "1drv.ms" in file_path_or_url:
+            # Check if this looks like a webUrl (view link) vs a download URL
+            # Download URLs from @microsoft.graph.downloadUrl contain temporary auth tokens
+            # and typically look like: https://*.sharepoint.com/_layouts/15/download.aspx?...
+            # or contain blob storage URLs with SAS tokens
+            is_likely_download_url = (
+                "download.aspx" in file_path_or_url or
+                "blob.core.windows.net" in file_path_or_url or
+                "_layouts/15/download" in file_path_or_url or
+                "tempauth" in file_path_or_url.lower() or
+                "sp=r" in file_path_or_url  # SAS token signature
+            )
+            
+            if not is_likely_download_url:
+                print(f"[Index] ❌ SharePoint/OneDrive webUrl detected (requires authentication): {file_path_or_url[:80]}...")
+                return (
+                    f"Error: The provided URL is a SharePoint/OneDrive VIEW link (webUrl), not a download link. "
+                    f"View links require authentication and will return 403 FORBIDDEN. "
+                    f"Please use the '@microsoft.graph.downloadUrl' field instead. "
+                    f"When calling ONE_DRIVE_SEARCH_ITEMS or ONE_DRIVE_GET_DRIVE_ITEM, include '@microsoft.graph.downloadUrl' in the select parameter. "
+                    f"Example: select='id,name,@microsoft.graph.downloadUrl'"
+                )
+            else:
+                print(f"[Index] ✅ SharePoint/OneDrive download URL detected")
+        
         print(f"[Index] 🌐 URL detected, will download first: {download_url[:60]}...")
         local_file_path, error = _download_file_from_url(download_url, display_name)
         if error:
