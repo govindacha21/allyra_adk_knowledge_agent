@@ -854,13 +854,21 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
             session_id=session_id,
             new_message=types.Content(role="user", parts=[types.Part(text=request.query)])
         ):
-            events_received += 1
-            logger.info(f"[EVENT #{events_received}] Type: {type(event).__name__}, is_final: {event.is_final_response()}")
-            
-            # Log tool calls
-            if hasattr(event, 'content') and event.content:
-                logger.info(f"[EVENT #{events_received}] Content role: {event.content.role if hasattr(event.content, 'role') else 'N/A'}")
-                logger.info(f"[EVENT #{events_received}] Parts count: {len(event.content.parts) if event.content.parts else 0}")
+            try:
+                events_received += 1
+                logger.info(f"[EVENT #{events_received}] Type: {type(event).__name__}, is_final: {event.is_final_response()}")
+                
+                # Debug: Log all event attributes to understand structure
+                try:
+                    event_attrs = [attr for attr in dir(event) if not attr.startswith('_')]
+                    logger.info(f"[EVENT #{events_received}] Available attributes: {', '.join(event_attrs[:10])}...")
+                except Exception as e:
+                    logger.warning(f"[EVENT #{events_received}] Could not list attributes: {e}")
+                
+                # Log tool calls and content
+                if hasattr(event, 'content') and event.content:
+                    logger.info(f"[EVENT #{events_received}] Content role: {event.content.role if hasattr(event.content, 'role') else 'N/A'}")
+                    logger.info(f"[EVENT #{events_received}] Parts count: {len(event.content.parts) if event.content.parts else 0}")
                 
                 for idx, part in enumerate(event.content.parts):
                     if hasattr(part, 'function_call') and part.function_call:
@@ -880,13 +888,98 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
                     
                     if hasattr(part, 'text') and part.text:
                         logger.info(f"[EVENT #{events_received}] Part[{idx}] text length: {len(part.text)} chars")
-            
-            # Capture final response
-            if event.is_final_response() and event.content:
-                logger.info(f"[FINAL RESPONSE] Capturing final response")
-                for part in event.content.parts:
-                    if hasattr(part, 'text') and part.text:
-                        response_text += part.text
+                else:
+                    # Log why content extraction failed
+                    has_content_attr = hasattr(event, 'content')
+                    content_value = getattr(event, 'content', None) if has_content_attr else None
+                    logger.warning(f"[EVENT #{events_received}] No content found - hasattr('content'): {has_content_attr}, content value: {content_value}")
+                    
+                    # Try alternative content extraction methods
+                    if hasattr(event, 'message') and event.message:
+                        logger.info(f"[EVENT #{events_received}] Found 'message' attribute, trying to extract from message")
+                        if hasattr(event.message, 'content') and event.message.content:
+                            if hasattr(event.message.content, 'parts') and event.message.content.parts:
+                                for idx, part in enumerate(event.message.content.parts):
+                                    if hasattr(part, 'text') and part.text:
+                                        response_text += part.text
+                                        logger.info(f"[EVENT #{events_received}] Extracted text from message.content.parts[{idx}]: {len(part.text)} chars")
+                
+                # Capture final response - try multiple extraction methods
+                if event.is_final_response():
+                    logger.info(f"[FINAL RESPONSE] Event is final, attempting to capture response")
+                
+                # Method 1: Standard content.parts - iterate ALL parts (text might be in parts[1], not parts[0])
+                if hasattr(event, 'content') and event.content:
+                    logger.info(f"[FINAL RESPONSE] Method 1: Using event.content")
+                    if hasattr(event.content, 'parts') and event.content.parts:
+                        logger.info(f"[FINAL RESPONSE] Total parts in content: {len(event.content.parts)}")
+                        for idx, part in enumerate(event.content.parts):
+                            # Log part type for debugging
+                            part_type = type(part).__name__
+                            logger.info(f"[FINAL RESPONSE] Part[{idx}] type: {part_type}")
+                            
+                            # Check for text
+                            if hasattr(part, 'text') and part.text:
+                                response_text += part.text
+                                logger.info(f"[FINAL RESPONSE] Extracted text from part[{idx}]: {len(part.text)} chars")
+                            
+                            # Check for function_call (tool call)
+                            if hasattr(part, 'function_call') and part.function_call:
+                                logger.info(f"[FINAL RESPONSE] Part[{idx}] has function_call: {getattr(part.function_call, 'name', 'unknown')}")
+                            
+                            # Check for function_response (tool response)
+                            if hasattr(part, 'function_response') and part.function_response:
+                                func_name = getattr(part.function_response, 'name', 'unknown')
+                                logger.info(f"[FINAL RESPONSE] Part[{idx}] has function_response: {func_name}")
+                                # If we have function responses but no text, that might explain empty response
+                                if not response_text:
+                                    logger.warning(f"[FINAL RESPONSE] Found function_response but no text - agent may have processed tool without generating text")
+                    
+                    # Also check for function_responses method if available
+                    if not response_text and hasattr(event, 'get_function_responses'):
+                        try:
+                            func_responses = event.get_function_responses()
+                            if func_responses:
+                                logger.info(f"[FINAL RESPONSE] Found {len(func_responses)} function responses via get_function_responses()")
+                                for fr in func_responses:
+                                    logger.info(f"[FINAL RESPONSE] Function response: {getattr(fr, 'name', 'unknown')}")
+                        except Exception as e:
+                            logger.debug(f"[FINAL RESPONSE] get_function_responses() not available or error: {e}")
+                
+                # Method 2: Try event.message.content.parts
+                if not response_text and hasattr(event, 'message') and event.message:
+                    logger.info(f"[FINAL RESPONSE] Method 2: Trying event.message.content")
+                    if hasattr(event.message, 'content') and event.message.content:
+                        if hasattr(event.message.content, 'parts') and event.message.content.parts:
+                            for idx, part in enumerate(event.message.content.parts):
+                                if hasattr(part, 'text') and part.text:
+                                    response_text += part.text
+                                    logger.info(f"[FINAL RESPONSE] Extracted text from message part[{idx}]: {len(part.text)} chars")
+                
+                # Method 3: Try direct text attribute
+                if not response_text and hasattr(event, 'text') and event.text:
+                    logger.info(f"[FINAL RESPONSE] Method 3: Using event.text directly")
+                    response_text = event.text
+                    logger.info(f"[FINAL RESPONSE] Extracted text directly: {len(response_text)} chars")
+                
+                # If still no response, log the full event structure for debugging
+                if not response_text:
+                    logger.error(f"[FINAL RESPONSE] ⚠️ No response text extracted from final event!")
+                    logger.error(f"[FINAL RESPONSE] Event type: {type(event)}")
+                    logger.error(f"[FINAL RESPONSE] Event repr: {repr(event)[:500]}")
+                    # Try to get any string representation
+                    try:
+                        event_str = str(event)
+                        logger.error(f"[FINAL RESPONSE] Event string representation: {event_str[:500]}")
+                    except:
+                        pass
+                    
+                    # Check if event has any other attributes that might contain response
+                    if hasattr(event, '__dict__'):
+                        logger.error(f"[FINAL RESPONSE] Event __dict__ keys: {list(event.__dict__.keys())}")
+            except Exception as event_error:
+                logger.error(f"[EVENT #{events_received}] Error processing event: {event_error}", exc_info=True)
+                # Continue processing other events even if one fails
         
         # Log response summary
         logger.info("-" * 40)
@@ -894,6 +987,23 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
         logger.info(f"[RESPONSE] Tools called: {tool_calls_made}")
         logger.info(f"[RESPONSE] Response length: {len(response_text)} chars")
         logger.info(f"[RESPONSE] Full response: {response_text}")
+        
+        # Check for empty response - this indicates a problem
+        if not response_text or len(response_text.strip()) == 0:
+            logger.error("=" * 60)
+            logger.error("[ERROR] Empty response received from agent!")
+            logger.error(f"[ERROR] Query: {request.query}")
+            logger.error(f"[ERROR] Events received: {events_received}")
+            logger.error(f"[ERROR] Tools called: {len(tool_calls_made)}")
+            logger.error("=" * 60)
+            
+            # Provide a helpful fallback message
+            response_text = (
+                "I apologize, but I didn't receive a response from the AI model. "
+                "This might be due to a temporary issue. Please try again, or rephrase your question. "
+                "If the problem persists, there may be an issue with the agent configuration."
+            )
+            logger.warning(f"[FALLBACK] Using fallback response message")
         
         # 4. Background Tasks (Memory Consolidation)
         if _memory_service:
