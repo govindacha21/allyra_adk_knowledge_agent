@@ -49,10 +49,13 @@ def get_agent_for_user(user_id: str, allowed_providers: list = None) -> Agent:
     if allowed_providers:
         print(f"[Agent] Allowed providers: {allowed_providers}")
     
-    # Create MCP toolset for this user
+    # Create MCP toolset for this user with allowed providers
     print(f"[Agent] Initializing Composio MCP Toolset...")
-    mcp_toolset = create_mcp_toolset(user_id=user_id)
-    print(f"[Agent] ✅ MCP Toolset ready (Google Drive, OneDrive, SharePoint)")
+    mcp_toolset = create_mcp_toolset(user_id=user_id, allowed_providers=allowed_providers)
+    if allowed_providers:
+        print(f"[Agent] ✅ MCP Toolset ready (restricted to: {', '.join(allowed_providers)})")
+    else:
+        print(f"[Agent] ✅ MCP Toolset ready (Google Drive, OneDrive, SharePoint)")
     
     # Create user-bound RAG tools (user_id is pre-bound, hidden from LLM)
     print(f"[Agent] Creating user-bound RAG tools...")

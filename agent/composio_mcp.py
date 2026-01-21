@@ -19,12 +19,15 @@ def get_composio_client() -> Composio:
     return _composio_client
 
 
-def create_mcp_toolset(user_id: str) -> MCPToolset:
+def create_mcp_toolset(user_id: str, allowed_providers: list = None) -> MCPToolset:
     """
     Create an MCP Toolset for a specific user using Composio streaming connection.
     
     Args:
         user_id: The user ID to create the toolset for
+        allowed_providers: Optional list of allowed provider names (e.g., ['google drive', 'onedrive']).
+                         If provided, only these providers' toolkits will be included in the MCP session.
+                         If None, all registered toolkits will be used.
         
     Returns:
         MCPToolset: Configured MCP toolset for the user
@@ -34,12 +37,40 @@ def create_mcp_toolset(user_id: str) -> MCPToolset:
     # Create Composio session
     print(f"[Composio] Creating MCP session for user: {user_id}")
     
-    # Get only the registered cloud storage toolkits (excludes Outlook, Calendar, etc.)
-    registered_toolkits = get_all_toolkits()
-    # Filter out non-Composio toolkits (like GEMINI_FILE_SEARCH which is our RAG tool)
-    composio_toolkits = [tk for tk in registered_toolkits if tk not in ['GEMINI_FILE_SEARCH']]
+    # Map provider names directly to Composio toolkit format (lowercase, no spaces/underscores)
+    # Composio expects: 'googledrive', 'onedrive', 'sharepoint'
+    provider_to_composio_toolkit = {
+        'google drive': 'googledrive',
+        'onedrive': 'onedrive',
+        'one drive': 'onedrive',
+        'sharepoint': 'sharepoint',
+        'share point': 'sharepoint',
+    }
     
-    print(f"[Composio] Filtering to registered toolkits only: {composio_toolkits}")
+    # Determine which toolkits to include
+    if allowed_providers:
+        # Normalize provider names and map directly to Composio toolkit format
+        normalized_allowed = [p.lower().strip() for p in allowed_providers]
+        composio_toolkits = []
+        for provider in normalized_allowed:
+            toolkit = provider_to_composio_toolkit.get(provider)
+            if toolkit and toolkit not in composio_toolkits:
+                composio_toolkits.append(toolkit)
+            elif not toolkit:
+                # Fallback: normalize the provider name to Composio format
+                fallback_toolkit = provider.lower().replace(' ', '').replace('_', '')
+                if fallback_toolkit not in composio_toolkits:
+                    composio_toolkits.append(fallback_toolkit)
+        
+        print(f"[Composio] Filtering to allowed providers only: {allowed_providers} -> Composio toolkits: {composio_toolkits}")
+    else:
+        # Get all registered cloud storage toolkits (excludes Outlook, Calendar, etc.)
+        registered_toolkits = get_all_toolkits()
+        # Filter out non-Composio toolkits (like GEMINI_FILE_SEARCH which is our RAG tool)
+        filtered_toolkits = [tk for tk in registered_toolkits if tk not in ['GEMINI_FILE_SEARCH']]
+        # Normalize to lowercase for Composio
+        composio_toolkits = [tk.lower() for tk in filtered_toolkits]
+        print(f"[Composio] Using all registered toolkits: {filtered_toolkits} -> Composio: {composio_toolkits}")
     
     if hasattr(composio, 'create'):
         # Pass toolkits to restrict to only registered tools (cloud drives only)
