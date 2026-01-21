@@ -19,7 +19,7 @@ _agent_cache: dict[str, Agent] = {}
 AGENT_MODEL = "gemini-2.5-flash"
 
 
-def get_agent_for_user(user_id: str) -> Agent:
+def get_agent_for_user(user_id: str, allowed_providers: list = None) -> Agent:
     """
     Get or create an agent for a specific user_id.
     
@@ -31,16 +31,23 @@ def get_agent_for_user(user_id: str) -> Agent:
     
     Args:
         user_id: The user ID to create/get agent for
+        allowed_providers: Optional list of allowed provider names (e.g., ['google drive', 'onedrive']).
+                          If provided, the agent will only mention/connect to these providers.
         
     Returns:
         Agent: Configured Google ADK Agent for the specified user_id
     """
+    # Create cache key that includes allowed_providers to ensure correct prompt
+    cache_key = f"{user_id}_{hash(tuple(sorted(allowed_providers or [])))}"
+    
     # Return cached agent if exists
-    if user_id in _agent_cache:
+    if cache_key in _agent_cache:
         print(f"[Agent] Using cached agent for user: {user_id}")
-        return _agent_cache[user_id]
+        return _agent_cache[cache_key]
     
     print(f"[Agent] Creating new agent for user: {user_id}")
+    if allowed_providers:
+        print(f"[Agent] Allowed providers: {allowed_providers}")
     
     # Create MCP toolset for this user
     print(f"[Agent] Initializing Composio MCP Toolset...")
@@ -52,8 +59,8 @@ def get_agent_for_user(user_id: str) -> Agent:
     rag_search_tool, rag_index_tool = create_rag_tools_for_user(user_id)
     print(f"[Agent] ✅ RAG tools ready (user_id pre-bound)")
     
-    # Get system instruction and metadata
-    system_instruction = get_system_instruction()
+    # Get system instruction and metadata with allowed providers
+    system_instruction = get_system_instruction(allowed_providers=allowed_providers)
     agent_description = get_agent_description()
     agent_name = get_agent_name()
     
@@ -69,8 +76,8 @@ def get_agent_for_user(user_id: str) -> Agent:
     print(f"[Agent] ✅ Agent created: {agent_name} (Model: {AGENT_MODEL})")
     print(f"[Agent] Tools: Composio MCP, RAG Search, Document Indexer")
     
-    # Cache the agent
-    _agent_cache[user_id] = agent
+    # Cache the agent with the cache key
+    _agent_cache[cache_key] = agent
     
     return agent
 

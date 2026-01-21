@@ -297,13 +297,17 @@ def sanitize_vertex_id(value: str) -> str:
     return sanitized[:63]
 
 
-def get_runner_for_request(user_id: str) -> Runner:
+def get_runner_for_request(user_id: str, allowed_providers: list = None) -> Runner:
     """
     Creates a Runner specifically for this user.
     Uses get_agent_for_user (dynamic) and injects the global Memory Service.
+    
+    Args:
+        user_id: The user ID
+        allowed_providers: Optional list of allowed provider names for this user/organization
     """
     # 1. Get the Agent configured with this User's Tools (Composio + RAG)
-    agent = get_agent_for_user(user_id)
+    agent = get_agent_for_user(user_id, allowed_providers=allowed_providers)
 
     # 2. Inject Memory Tool if available (and not already present)
     if _memory_service:
@@ -405,7 +409,7 @@ async def health_check():
 async def clear_cache():
     """
     Clear the agent cache to reload prompts and tools.
-    Useful after updating system prompts.
+    Useful after updating system prompts or provider configuration.
     """
     clear_agent_cache()
     print("[Cache] ✅ Agent cache cleared - new agents will use updated prompts")
@@ -480,6 +484,10 @@ async def provider_endpoint(request: ProviderRequest):
         logger.info(f"[Provider] ✅ Provider config stored in session: {provider_session_id}")
         logger.info(f"[Provider] ✅ Provider config cached with key: {cache_key}")
         logger.info(f"[Provider] Config: {provider_config}")
+        
+        # Clear agent cache to ensure new provider config is used in next chat request
+        clear_agent_cache()
+        logger.info(f"[Provider] ✅ Agent cache cleared to apply new provider configuration")
         
         return ProviderResponse(
             success=True,
@@ -767,7 +775,7 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     # 1. Initialize Runner
     try:
         logger.info(f"[RUNNER] Initializing runner for user: {user_id}")
-        runner = get_runner_for_request(user_id)
+        runner = get_runner_for_request(user_id, allowed_providers=allowed_providers if has_provider_config else None)
         logger.info(f"[RUNNER] Runner initialized successfully")
     except Exception as e:
         logger.error(f"[RUNNER] Init Failed: {e}", exc_info=True)

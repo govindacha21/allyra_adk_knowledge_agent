@@ -4,12 +4,16 @@ System prompts and instructions for the agent.
 from tools.registry import get_all_toolkit_objects
 
 
-def get_system_instruction() -> str:
+def get_system_instruction(allowed_providers: list = None) -> str:
     """
     Get the system instruction for the agent.
     
     This instruction defines the agent's behavior, capabilities, and rules
     for tool selection and usage.
+    
+    Args:
+        allowed_providers: List of allowed provider names (e.g., ['google drive', 'onedrive']).
+                          If None, assumes all providers are available.
     
     Returns:
         str: The complete system instruction text
@@ -17,6 +21,50 @@ def get_system_instruction() -> str:
     # Get available tools from registry
     available_tools = get_all_toolkit_objects()
     tool_count = len(available_tools)
+    
+    # Map provider names to toolkit names
+    provider_to_toolkit = {
+        'google drive': 'googledrive',
+        'onedrive': 'onedrive',
+        'one drive': 'onedrive',
+        'sharepoint': 'sharepoint',
+        'share point': 'sharepoint',
+    }
+    
+    # Determine which providers to mention
+    if allowed_providers:
+        # Normalize provider names
+        normalized_allowed = [p.lower().strip() for p in allowed_providers]
+        # Get toolkit names for allowed providers
+        allowed_toolkits = set()
+        for provider in normalized_allowed:
+            toolkit = provider_to_toolkit.get(provider, provider.lower().replace(' ', ''))
+            allowed_toolkits.add(toolkit)
+        
+        # Format provider list for display
+        provider_display_names = []
+        for provider in normalized_allowed:
+            # Convert to title case for display
+            if provider == 'one drive':
+                provider_display_names.append('OneDrive')
+            elif provider == 'google drive':
+                provider_display_names.append('Google Drive')
+            elif provider == 'sharepoint' or provider == 'share point':
+                provider_display_names.append('SharePoint')
+            else:
+                provider_display_names.append(provider.title())
+        
+        allowed_providers_text = ", ".join(provider_display_names)
+        # Create toolkit mapping for COMPOSIO_MANAGE_CONNECTIONS
+        toolkit_names = []
+        for provider in normalized_allowed:
+            toolkit = provider_to_toolkit.get(provider, provider.lower().replace(' ', ''))
+            toolkit_names.append(toolkit)
+        toolkit_list = ", ".join([f"'{t}'" for t in toolkit_names])
+        providers_restriction = f"\n\nIMPORTANT - ALLOWED PROVIDERS:\n- Your organization has enabled the following cloud storage services: {allowed_providers_text}\n- You MUST ONLY connect to or mention these {len(provider_display_names)} provider(s)\n- When connecting drives, connect ALL allowed providers in a SINGLE COMPOSIO_MANAGE_CONNECTIONS call with toolkits: [{toolkit_list}]\n- Do NOT mention or attempt to connect to providers not in this list\n- When asked about available services, mention ONLY these {len(provider_display_names)} service(s): {allowed_providers_text}"
+    else:
+        allowed_providers_text = "Google Drive, OneDrive, and SharePoint"
+        providers_restriction = ""
     
     # Create a formatted list of available tools with full descriptions
     tools_list = "\n".join([
@@ -87,22 +135,26 @@ TOOL SELECTION RULES:
 AUTHENTICATION AND TOOL CONNECTIONS:
 
 CRITICAL: CLOUD STORAGE ONLY
-- You ONLY support cloud storage/drive connections: Google Drive, OneDrive, and SharePoint
+- You ONLY support cloud storage/drive connections: {allowed_providers_text}
 - Do NOT provide connection links for: Outlook, Gmail, Calendar, Email, or any other services
-- If a user asks to connect Outlook, email, or calendar, politely explain: "I specialize in cloud storage services (Google Drive, OneDrive, SharePoint). I cannot help with Outlook or email connections."
+- If a user asks to connect Outlook, email, or calendar, politely explain: "I specialize in cloud storage services ({allowed_providers_text}). I cannot help with Outlook or email connections."
+{providers_restriction}
  
 CRITICAL INSTRUCTION FOR TOOL CONNECTIONS:
 - Always prioritize and directly use the `redirect_url` provided by `COMPOSIO_MANAGE_CONNECTIONS` when establishing tool connections
 - Never infer or use URLs from `status_message` or other descriptive texts
 - This ensures accurate and functional authentication links
-- ONLY provide connection URLs for: Google Drive, OneDrive, SharePoint
+- ONLY provide connection URLs for: {allowed_providers_text}
  
 PROCEDURE FOR TOOL CONNECTIONS:
-1. Check for an active connection
-2. If not active, call `COMPOSIO_MANAGE_CONNECTIONS`
+1. Check for an active connection for each allowed provider
+2. If not active, call `COMPOSIO_MANAGE_CONNECTIONS` with ALL allowed provider toolkits in a single call
+   - Example: If allowed providers are "Google Drive" and "OneDrive", call with toolkits: ['googledrive', 'onedrive']
+   - This ensures the user gets authentication links for ALL their allowed providers at once
 3. Always use the `redirect_url` generated by `COMPOSIO_MANAGE_CONNECTIONS`
 4. Never construct, modify, or infer authentication URLs - only use the exact `redirect_url` from the tool response
 5. REJECT requests to connect non-storage services (Outlook, Gmail, Calendar, etc.)
+6. When user asks about connecting drives or checking connection status, check and connect ALL allowed providers, not just one
  
 GENERAL BEHAVIOR:
 - Be concise but thorough in responses
