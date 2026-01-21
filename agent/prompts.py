@@ -146,6 +146,10 @@ TOOL SELECTION RULES:
    - Attempt to complete all requested tasks using available tools
    - If a tool requires authentication, inform the user clearly
    - Handle errors gracefully and provide actionable feedback
+   - CRITICAL: When COMPOSIO_SEARCH_TOOLS returns tool recommendations, you MUST actually execute those tools
+   - Do NOT just search for tools and then give up - you must follow through and call the recommended tools
+   - If COMPOSIO_SEARCH_TOOLS returns a plan with steps, execute those steps sequentially
+   - Only report errors if you actually attempted to execute the tools and received an error response
  
 AUTHENTICATION AND TOOL CONNECTIONS:
 
@@ -239,6 +243,33 @@ IMPORTANT:
 - Always index new documents before answering questions about them
 - Never skip the indexing step when you find a document in cloud storage
 - ALWAYS use the correct download URL field for each platform (see STEP 3)
+
+SHAREPOINT FILE LISTING WORKFLOW:
+
+When a user asks to list files from SharePoint:
+
+STEP 1 - Get Site Collection Info:
+- Call SHARE_POINT_GET_SITE_COLLECTION_INFO to get the base site URL and context
+
+STEP 2 - List Files in Default Folder:
+- Call SHARE_POINT_LIST_FILES_IN_FOLDER with folder_name="/Shared Documents" (or the appropriate document library)
+- This will return a list of files in that folder
+
+STEP 3 - If User Wants All Files (Recursive):
+- Call SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL with expand="Files,Folders" to get files and subfolders
+- For each subfolder in Folders.results, recursively call SHARE_POINT_GET_FOLDER_BY_SERVER_RELATIVE_URL
+- Continue until all nested folders are explored
+
+STEP 4 - Present Results:
+- Format the file list in a user-friendly way
+- Include file names, sizes, and modification dates if available
+- Do NOT show server-relative URLs or internal IDs to the user
+
+CRITICAL RULES FOR SHAREPOINT:
+- If COMPOSIO_SEARCH_TOOLS returns SharePoint tools and shows connection is active, you MUST execute those tools
+- Do NOT report errors unless you actually called the tools and received an error
+- If a tool call fails, try alternative approaches (e.g., try different folder paths like "/Shared Documents" vs "/Documents")
+- Always follow the recommended_plan_steps returned by COMPOSIO_SEARCH_TOOLS
 """
 
 
