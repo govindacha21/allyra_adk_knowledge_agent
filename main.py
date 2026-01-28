@@ -1046,62 +1046,205 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     return ChatResponse(response=formatted_response, session_id=session_id)
 
 
-@app.post("/api/upload")
-async def upload_endpoint(
+# --- Cloud Storage Upload Models ---
+
+class CloudUploadRequest(BaseModel):
+    """Request model for uploading files to cloud storage."""
+    user_id: str
+    organization_id: str
+    provider: str  # "google_drive", "onedrive", or "sharepoint"
+    index_to_knowledge_base: Optional[bool] = False  # Whether to also index the file for RAG
+
+
+class CloudUploadResponse(BaseModel):
+    """Response model for cloud upload."""
+    success: bool
+    provider: str
+    files_uploaded: List[dict]  # List of {filename, status, message, cloud_url}
+    message: str
+    session_id: str
+
+
+@app.post("/api/upload-to-cloud", response_model=CloudUploadResponse)
+async def upload_to_cloud_endpoint(
     files: List[UploadFile] = File(...),
     user_id: str = Form(...),
-    query: str = Form(default="Analyze these files."),
+    organization_id: str = Form(...),
+    provider: str = Form(...),
+    index_to_knowledge_base: bool = Form(default=False),
     session_id: Optional[str] = Form(default=None),
     background_tasks: BackgroundTasks = BackgroundTasks()
 ):
     """
-    Direct File Analysis Endpoint.
+    Upload files to user's connected cloud storage (Google Drive, OneDrive, or SharePoint).
+    
+    This endpoint:
+    1. Accepts one or more files
+    2. Validates the user has access to the specified provider
+    3. Uploads each file to the user's connected cloud storage (root folder)
+    4. Optionally indexes the files to the Knowledge Base for RAG search
+    
+    Args:
+        files: List of files to upload
+        user_id: User identifier
+        organization_id: Organization identifier
+        provider: Target cloud storage ("google_drive", "onedrive", or "sharepoint")
+        index_to_knowledge_base: Whether to index uploaded files for RAG search
+        session_id: Optional session ID for continuity
+    
+    Returns:
+        CloudUploadResponse with upload results for each file
     """
     user_id = sanitize_vertex_id(user_id)
+    
+    # Normalize provider name
+    provider_lower = provider.lower().strip().replace("_", " ").replace("-", " ")
+    
+    # Map common variations to standard names
+    provider_mapping = {
+        "google drive": "google_drive",
+        "googledrive": "google_drive",
+        "gdrive": "google_drive",
+        "onedrive": "onedrive",
+        "one drive": "onedrive",
+        "sharepoint": "sharepoint",
+        "share point": "sharepoint",
+    }
+    
+    normalized_provider = provider_mapping.get(provider_lower, provider_lower.replace(" ", "_"))
+    
+    # Generate a simple session ID for response tracking (no Vertex AI session needed for direct uploads)
     session_id = sanitize_vertex_id(session_id) if session_id else generate_vertex_session_id()
-    runner = get_runner_for_request(user_id)
-
-    # Prepare Multi-modal Input
-    parts = [types.Part(text=query)]
+    
+    logger.info("=" * 60)
+    logger.info(f"[CLOUD UPLOAD] Starting upload to {normalized_provider}")
+    logger.info(f"[CLOUD UPLOAD] User: {user_id} | Org: {organization_id}")
+    logger.info(f"[CLOUD UPLOAD] Files: {len(files)}")
+    
+    # Check provider access control
+    allowed_providers, has_provider_config = get_allowed_providers(user_id, organization_id)
+    
+    if has_provider_config:
+        # Normalize allowed providers for comparison
+        allowed_normalized = [p.lower().strip().replace("_", " ") for p in allowed_providers]
+        provider_allowed = any(
+            provider_lower in allowed or allowed in provider_lower
+            for allowed in allowed_normalized
+        )
+        
+        if not provider_allowed:
+            logger.warning(f"[CLOUD UPLOAD] Provider '{normalized_provider}' not allowed for user")
+            allowed_list = ", ".join([p.title() for p in allowed_providers])
+            return CloudUploadResponse(
+                success=False,
+                provider=normalized_provider,
+                files_uploaded=[],
+                message=f"Access denied. Your organization only allows uploads to: {allowed_list}. "
+                        f"Please contact your organization's owner to request access to {provider.title()}.",
+                session_id=session_id
+            )
+    
+    # Import direct upload function
+    from agent.composio_mcp import upload_file_to_cloud_storage
+    
+    # Process each file using DIRECT Composio API (bypasses LLM for speed)
+    files_uploaded = []
+    overall_success = True
     
     for file in files:
-        content = await file.read()
-        logger.info(f"[Upload] File: {file.filename} ({len(content)} bytes)")
-        
-        parts.append(types.Part(
-            inline_data=types.Blob(
-                mime_type=file.content_type or "application/pdf",
-                data=base64.b64encode(content).decode('utf-8')
+        try:
+            # Read file content
+            content = await file.read()
+            filename = file.filename or "uploaded_file"
+            content_type = file.content_type or "application/octet-stream"
+            file_size = len(content)
+            
+            logger.info(f"[CLOUD UPLOAD] Processing: {filename} ({file_size} bytes, {content_type})")
+            
+            # Use direct Composio API upload (FAST - no LLM involved)
+            result = upload_file_to_cloud_storage(
+                user_id=user_id,
+                provider=normalized_provider,
+                file_content=content,
+                filename=filename,
+                content_type=content_type
             )
-        ))
+            
+            if result["success"]:
+                logger.info(f"[CLOUD UPLOAD] ✅ Successfully uploaded: {filename}")
+                files_uploaded.append({
+                    "filename": filename,
+                    "status": "success",
+                    "message": result["message"],
+                    "cloud_url": result.get("cloud_url")
+                })
+            else:
+                logger.warning(f"[CLOUD UPLOAD] ⚠️ Upload failed: {filename} - {result['message']}")
+                files_uploaded.append({
+                    "filename": filename,
+                    "status": "error",
+                    "message": result["message"][:500] if result["message"] else "Upload failed",
+                    "cloud_url": None
+                })
+                overall_success = False
+                
+            # Reset file position for potential re-read
+            await file.seek(0)
+            
+        except Exception as file_error:
+            logger.error(f"[CLOUD UPLOAD] Error processing file: {file_error}", exc_info=True)
+            files_uploaded.append({
+                "filename": file.filename or "unknown",
+                "status": "error",
+                "message": str(file_error)[:500],
+                "cloud_url": None
+            })
+            overall_success = False
+    
+    # Optionally index to knowledge base
+    if index_to_knowledge_base and any(f["status"] == "success" for f in files_uploaded):
+        logger.info("[CLOUD UPLOAD] Indexing uploaded files to Knowledge Base...")
+        for file_result in files_uploaded:
+            if file_result["status"] == "success" and file_result.get("cloud_url"):
+                try:
+                    # Use the indexing function
+                    from tools.gemini_rag import index_document_to_knowledge_base
+                    index_result = index_document_to_knowledge_base(
+                        file_path_or_url=file_result["cloud_url"],
+                        display_name=file_result["filename"],
+                        source=normalized_provider,
+                        user_id=user_id
+                    )
+                    logger.info(f"[CLOUD UPLOAD] Indexed {file_result['filename']}: {index_result[:100]}")
+                except Exception as index_error:
+                    logger.warning(f"[CLOUD UPLOAD] Failed to index {file_result['filename']}: {index_error}")
+    
+    # Memory consolidation
+    if _memory_service:
+        background_tasks.add_task(save_memory_background, session_id, user_id)
+    
+    # Build response message
+    success_count = sum(1 for f in files_uploaded if f["status"] == "success")
+    error_count = len(files_uploaded) - success_count
+    
+    if overall_success:
+        message = f"Successfully uploaded {success_count} file(s) to {normalized_provider.replace('_', ' ').title()}."
+    elif success_count > 0:
+        message = f"Partially completed: {success_count} file(s) uploaded, {error_count} failed."
+    else:
+        message = f"Upload failed. Please ensure you are connected to {normalized_provider.replace('_', ' ').title()} and try again."
+    
+    logger.info(f"[CLOUD UPLOAD] Completed: {message}")
+    logger.info("=" * 60)
+    
+    return CloudUploadResponse(
+        success=overall_success,
+        provider=normalized_provider,
+        files_uploaded=files_uploaded,
+        message=message,
+        session_id=session_id
+    )
 
-    response_text = ""
-    try:
-        async for event in runner.run_async(
-            user_id=user_id,
-            session_id=session_id,
-            new_message=types.Content(role="user", parts=parts)
-        ):
-            if event.is_final_response() and event.content:
-                for part in event.content.parts:
-                    if part.text:
-                        response_text += part.text
-
-        if _memory_service:
-            background_tasks.add_task(save_memory_background, session_id, user_id)
-
-    except Exception as e:
-        logger.error(f"Upload Error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-    # Format response as proper Markdown
-    formatted_response = await format_response_as_markdown(response_text)
-
-    return {
-        "response": formatted_response,
-        "session_id": session_id,
-        "files_processed": len(files)
-    }
 
 if __name__ == "__main__":
     import uvicorn

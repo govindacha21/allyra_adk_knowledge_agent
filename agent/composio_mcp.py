@@ -115,3 +115,149 @@ def create_mcp_toolset(user_id: str, allowed_providers: list = None) -> MCPTools
 def get_available_toolkits() -> list[str]:
     """Get list of all available toolkit slugs."""
     return get_all_toolkits()
+
+
+def upload_file_to_cloud_storage(
+    user_id: str,
+    provider: str,
+    file_content: bytes,
+    filename: str,
+    content_type: str = "application/octet-stream"
+) -> dict:
+    """
+    Upload a file directly to cloud storage using Composio's tools.execute API.
+    
+    This bypasses the LLM entirely for fast, direct uploads.
+    
+    Args:
+        user_id: The user ID (must have connected the provider)
+        provider: Target provider ("google_drive", "onedrive", or "sharepoint")
+        file_content: Raw file bytes
+        filename: Name for the uploaded file
+        content_type: MIME type of the file
+        
+    Returns:
+        dict with {success, message, cloud_url, raw_response}
+    """
+    import tempfile
+    import os
+    
+    composio = get_composio_client()
+    
+    # Map provider to action name (tool slug)
+    provider_actions = {
+        "google_drive": "GOOGLEDRIVE_UPLOAD_FILE",
+        "onedrive": "ONE_DRIVE_ONEDRIVE_UPLOAD_FILE",
+        "sharepoint": "SHARE_POINT_UPLOAD_FILE",
+    }
+    
+    action_name = provider_actions.get(provider)
+    if not action_name:
+        return {
+            "success": False,
+            "message": f"Unknown provider: {provider}. Supported: google_drive, onedrive, sharepoint",
+            "cloud_url": None,
+            "raw_response": None
+        }
+    
+    print(f"[Composio Upload] Uploading {filename} to {provider} for user {user_id}")
+    print(f"[Composio Upload] Action: {action_name}, Size: {len(file_content)} bytes")
+    
+    # Create a temporary file to store the content
+    temp_file_path = None
+    try:
+        # Write content to a temp file (Composio expects a file path)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{filename}") as temp_file:
+            temp_file.write(file_content)
+            temp_file_path = temp_file.name
+        
+        print(f"[Composio Upload] Created temp file: {temp_file_path}")
+        
+        # Prepare action parameters based on provider
+        if provider == "google_drive":
+            params = {
+                "file_to_upload": temp_file_path
+            }
+        elif provider == "onedrive":
+            params = {
+                "file_to_upload": temp_file_path
+            }
+        elif provider == "sharepoint":
+            params = {
+                "file_to_upload": temp_file_path,
+                "folder_relative_url": "/Shared Documents"
+            }
+        
+        # Execute the action using composio.tools.execute()
+        print(f"[Composio Upload] Executing action with user_id: {user_id}")
+        result = composio.tools.execute(
+            slug=action_name,
+            arguments=params,
+            user_id=user_id,
+            dangerously_skip_version_check=True
+        )
+        
+        print(f"[Composio Upload] Raw result: {result}")
+        
+        # Parse the result
+        if result:
+            # Check for success indicators
+            result_data = result if isinstance(result, dict) else (result.data if hasattr(result, 'data') else str(result))
+            
+            # Extract cloud URL from response
+            cloud_url = None
+            if isinstance(result_data, dict):
+                # Check for error in response first
+                if result_data.get('error') or result_data.get('successful') == False:
+                    error_msg = result_data.get('error') or result_data.get('message', 'Upload failed')
+                    return {
+                        "success": False,
+                        "message": str(error_msg),
+                        "cloud_url": None,
+                        "raw_response": result_data
+                    }
+                
+                # Get data from nested response if present
+                data = result_data.get('data', result_data)
+                
+                # Google Drive URLs
+                cloud_url = data.get('webViewLink') or data.get('webContentLink')
+                # OneDrive URLs  
+                if not cloud_url:
+                    cloud_url = data.get('webUrl') or data.get('@microsoft.graph.downloadUrl')
+                # SharePoint URLs
+                if not cloud_url:
+                    cloud_url = data.get('ServerRelativeUrl') or data.get('LinkingUri')
+            
+            return {
+                "success": True,
+                "message": f"File '{filename}' uploaded successfully to {provider.replace('_', ' ').title()}",
+                "cloud_url": cloud_url,
+                "raw_response": result_data
+            }
+        else:
+            return {
+                "success": False,
+                "message": "No response from Composio",
+                "cloud_url": None,
+                "raw_response": None
+            }
+            
+    except Exception as e:
+        print(f"[Composio Upload] Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "message": str(e),
+            "cloud_url": None,
+            "raw_response": None
+        }
+    finally:
+        # Clean up temp file
+        if temp_file_path and os.path.exists(temp_file_path):
+            try:
+                os.unlink(temp_file_path)
+                print(f"[Composio Upload] Cleaned up temp file: {temp_file_path}")
+            except Exception as cleanup_error:
+                print(f"[Composio Upload] Failed to clean up temp file: {cleanup_error}")
