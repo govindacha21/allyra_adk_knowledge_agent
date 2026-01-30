@@ -184,8 +184,9 @@ def upload_file_to_cloud_storage(
                 "file": temp_file_path
             }
         elif provider == "sharepoint":
+            # SharePoint action expects "file" (not file_to_upload)
             params = {
-                "file_to_upload": temp_file_path,
+                "file": temp_file_path,
                 "folder_relative_url": "/Shared Documents"
             }
         
