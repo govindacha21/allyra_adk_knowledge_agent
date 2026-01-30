@@ -179,8 +179,9 @@ def upload_file_to_cloud_storage(
                 "file_to_upload": temp_file_path
             }
         elif provider == "onedrive":
+            # OneDrive action expects "file" (not file_to_upload)
             params = {
-                "file_to_upload": temp_file_path
+                "file": temp_file_path
             }
         elif provider == "sharepoint":
             params = {
