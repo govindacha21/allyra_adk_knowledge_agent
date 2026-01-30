@@ -2,12 +2,15 @@
 Tool configuration and setup for the agent.
 """
 
+import logging
+
 from composio import Composio
 from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
 from config.config import COMPOSIO_API_KEY
 from tools.registry import get_all_toolkits, get_all_toolkit_objects
 
+logger = logging.getLogger("InfoFinder")
 _composio_client: Composio | None = None
 
 
@@ -160,8 +163,7 @@ def upload_file_to_cloud_storage(
             "raw_response": None
         }
     
-    print(f"[Composio Upload] Uploading {filename} to {provider} for user {user_id}")
-    print(f"[Composio Upload] Action: {action_name}, Size: {len(file_content)} bytes")
+    logger.info(f"[Composio Upload] provider={provider}, action={action_name}, user_id={user_id}, filename={filename}, size_bytes={len(file_content)}, content_type={content_type}")
     
     # Create a temporary file to store the content
     temp_file_path = None
@@ -171,7 +173,7 @@ def upload_file_to_cloud_storage(
             temp_file.write(file_content)
             temp_file_path = temp_file.name
         
-        print(f"[Composio Upload] Created temp file: {temp_file_path}")
+        logger.info(f"[Composio Upload] Created temp file: path={temp_file_path}, size={os.path.getsize(temp_file_path)}")
         
         # Prepare action parameters based on provider
         if provider == "google_drive":
@@ -184,22 +186,79 @@ def upload_file_to_cloud_storage(
                 "file": temp_file_path
             }
         elif provider == "sharepoint":
+            logger.info("[SharePoint] Starting SharePoint upload parameter preparation")
+            logger.info(f"[SharePoint] temp_file_path={temp_file_path}, folder_relative_url=/Shared Documents")
             # SharePoint action expects FileUploadable dict (name, mimetype, s3key), not a path.
             # Upload file to Composio's S3 first, then pass the returned descriptor.
             try:
                 from composio.core.models._files import FileUploadable
+                logger.info("[SharePoint] Calling FileUploadable.from_path( tool=SHARE_POINT_UPLOAD_FILE, toolkit=SHARE_POINT )")
                 file_uploadable = FileUploadable.from_path(
                     client=composio.client,
                     file=temp_file_path,
                     tool="SHARE_POINT_UPLOAD_FILE",
                     toolkit="SHARE_POINT",
                 )
+                file_dump = file_uploadable.model_dump()
+                logger.info(f"[SharePoint] FileUploadable.model_dump() keys: {list(file_dump.keys())}")
+                for k, v in file_dump.items():
+                    logger.info(f"[SharePoint] file param: {k}={v!r}")
                 params = {
-                    "file": file_uploadable.model_dump(),
+                    "file": file_dump,
                     "folder_relative_url": "/Shared Documents"
                 }
+                logger.info(f"[SharePoint] Final params keys: {list(params.keys())}, folder_relative_url={params['folder_relative_url']}")
             except Exception as sharepoint_prep_err:
-                print(f"[Composio Upload] SharePoint FileUploadable.from_path failed: {sharepoint_prep_err}")
+                logger.info(f"[SharePoint] FileUploadable.from_path failed: type={type(sharepoint_prep_err).__name__}, message={sharepoint_prep_err}")
+                import traceback
+                logger.info(f"[SharePoint] Traceback: {traceback.format_exc()}")
+                # Diagnose staging upload: Composio uploads file to presigned S3 URL; failure is often 413 or timeout
+                try:
+                    from composio.exceptions import ErrorUploadingFile as ComposioErrorUploadingFile
+                    if isinstance(sharepoint_prep_err, ComposioErrorUploadingFile):
+                        import hashlib
+                        import requests
+                        from pathlib import Path
+                        from composio.utils import mimetypes as composio_mimetypes
+                        _FILE_UPLOAD_PATH = "/api/v3/files/upload/request"
+                        _CHUNK = 1024 * 1024
+                        p = Path(temp_file_path)
+                        md5 = hashlib.md5()
+                        with p.open("rb") as fp:
+                            while True:
+                                chunk = fp.read(_CHUNK)
+                                if not chunk:
+                                    break
+                                md5.update(chunk)
+                        md5_hex = md5.hexdigest()
+                        mimetype = composio_mimetypes.guess(file=p)
+                        logger.info(f"[SharePoint] Diagnostic: file_size={p.stat().st_size}, md5={md5_hex}, mimetype={mimetype}")
+                        presigned_resp = composio.client.post(
+                            path=_FILE_UPLOAD_PATH,
+                            body={
+                                "md5": md5_hex,
+                                "filename": p.name,
+                                "mimetype": mimetype,
+                                "tool_slug": "SHARE_POINT_UPLOAD_FILE",
+                                "toolkit_slug": "SHARE_POINT",
+                            },
+                        )
+                        logger.info(f"[SharePoint] Diagnostic: presigned request response type={type(presigned_resp).__name__}, value={presigned_resp}")
+                        put_url = getattr(presigned_resp, "new_presigned_url", None) or (presigned_resp.get("new_presigned_url") if isinstance(presigned_resp, dict) else None)
+                        if put_url:
+                            logger.info(f"[SharePoint] Diagnostic: PUT to presigned URL (first 80 chars): {str(put_url)[:80]}...")
+                            with p.open("rb") as data:
+                                put_resp = requests.put(put_url, data=data, timeout=120)
+                            logger.info(f"[SharePoint] Diagnostic: PUT status_code={put_resp.status_code}, reason={put_resp.reason}")
+                            logger.info(f"[SharePoint] Diagnostic: PUT response body (first 500 chars): {put_resp.text[:500] if put_resp.text else '(empty)'}")
+                            if put_resp.status_code not in (200, 201, 204):
+                                logger.info(f"[SharePoint] Diagnostic: Full PUT response headers: {dict(put_resp.headers)}")
+                        else:
+                            logger.info(f"[SharePoint] Diagnostic: No new_presigned_url in presigned response")
+                except Exception as diag_err:
+                    logger.info(f"[SharePoint] Diagnostic failed: {type(diag_err).__name__}: {diag_err}")
+                    import traceback as tb2
+                    logger.info(f"[SharePoint] Diagnostic traceback: {tb2.format_exc()}")
                 return {
                     "success": False,
                     "message": f"Failed to prepare file for SharePoint upload: {sharepoint_prep_err}",
@@ -208,7 +267,9 @@ def upload_file_to_cloud_storage(
                 }
         
         # Execute the action using composio.tools.execute()
-        print(f"[Composio Upload] Executing action with user_id: {user_id}")
+        logger.info(f"[Composio Upload] Executing action: slug={action_name}, user_id={user_id}")
+        if provider == "sharepoint":
+            logger.info(f"[SharePoint] tools.execute arguments: slug={action_name}, user_id={user_id}, params_keys={list(params.keys())}")
         try:
             result = composio.tools.execute(
                 slug=action_name,
@@ -218,6 +279,10 @@ def upload_file_to_cloud_storage(
             )
         except Exception as api_err:
             err_str = str(api_err)
+            if provider == "sharepoint":
+                logger.info(f"[SharePoint] tools.execute raised: type={type(api_err).__name__}, message={err_str}")
+                import traceback
+                logger.info(f"[SharePoint] Traceback: {traceback.format_exc()}")
             if "no connected account" in err_str.lower() or "connectedaccountnotfound" in err_str.lower():
                 return {
                     "success": False,
@@ -226,12 +291,29 @@ def upload_file_to_cloud_storage(
                     "raw_response": None,
                 }
             raise
-        print(f"[Composio Upload] Raw result: {result}")
+        logger.info(f"[Composio Upload] Raw result type: {type(result).__name__}, result={result}")
+        if provider == "sharepoint":
+            logger.info(f"[SharePoint] Full raw result: {result}")
+            if isinstance(result, dict):
+                logger.info(f"[SharePoint] result keys: {list(result.keys())}")
+                for k, v in result.items():
+                    logger.info(f"[SharePoint] result[{k}]: {v}")
+            elif hasattr(result, "__dict__"):
+                logger.info(f"[SharePoint] result attributes: {list(result.__dict__.keys())}")
         
         # Parse the result
         if result:
             # Check for success indicators
             result_data = result if isinstance(result, dict) else (result.data if hasattr(result, 'data') else str(result))
+            if provider == "sharepoint":
+                logger.info(f"[SharePoint] result_data type: {type(result_data).__name__}")
+                if isinstance(result_data, dict):
+                    logger.info(f"[SharePoint] result_data keys: {list(result_data.keys())}")
+                    logger.info(f"[SharePoint] result_data.successful: {result_data.get('successful')}")
+                    logger.info(f"[SharePoint] result_data.error: {result_data.get('error')}")
+                    logger.info(f"[SharePoint] result_data.data: {result_data.get('data')}")
+                    logger.info(f"[SharePoint] result_data.message: {result_data.get('message')}")
+                    logger.info(f"[SharePoint] result_data.status_code: {result_data.get('status_code')}")
             
             # Extract cloud URL from response
             cloud_url = None
@@ -239,6 +321,8 @@ def upload_file_to_cloud_storage(
                 # Check for error in response first
                 if result_data.get('error') or result_data.get('successful') == False:
                     error_msg = result_data.get('error') or result_data.get('message', 'Upload failed')
+                    if provider == "sharepoint":
+                        logger.info(f"[SharePoint] Upload failed: error_msg={error_msg}, full_result_data={result_data}")
                     return {
                         "success": False,
                         "message": str(error_msg),
@@ -248,6 +332,8 @@ def upload_file_to_cloud_storage(
                 
                 # Get data from nested response if present
                 data = result_data.get('data', result_data)
+                if provider == "sharepoint":
+                    logger.info(f"[SharePoint] nested data: {data}")
                 
                 # Google Drive URLs
                 cloud_url = data.get('webViewLink') or data.get('webContentLink')
@@ -257,6 +343,8 @@ def upload_file_to_cloud_storage(
                 # SharePoint URLs
                 if not cloud_url:
                     cloud_url = data.get('ServerRelativeUrl') or data.get('LinkingUri')
+                if provider == "sharepoint":
+                    logger.info(f"[SharePoint] extracted cloud_url: {cloud_url}")
             
             return {
                 "success": True,
@@ -265,6 +353,8 @@ def upload_file_to_cloud_storage(
                 "raw_response": result_data
             }
         else:
+            if provider == "sharepoint":
+                logger.info("[SharePoint] No result returned from Composio (result is falsy)")
             return {
                 "success": False,
                 "message": "No response from Composio",
@@ -273,9 +363,11 @@ def upload_file_to_cloud_storage(
             }
             
     except Exception as e:
-        print(f"[Composio Upload] Error: {e}")
+        logger.info(f"[Composio Upload] Exception: type={type(e).__name__}, message={str(e)}")
+        if provider == "sharepoint":
+            logger.info(f"[SharePoint] Exception during upload: {e}")
         import traceback
-        traceback.print_exc()
+        logger.info(f"[Composio Upload] Traceback: {traceback.format_exc()}")
         return {
             "success": False,
             "message": str(e),
@@ -287,6 +379,6 @@ def upload_file_to_cloud_storage(
         if temp_file_path and os.path.exists(temp_file_path):
             try:
                 os.unlink(temp_file_path)
-                print(f"[Composio Upload] Cleaned up temp file: {temp_file_path}")
+                logger.info(f"[Composio Upload] Cleaned up temp file: {temp_file_path}")
             except Exception as cleanup_error:
-                print(f"[Composio Upload] Failed to clean up temp file: {cleanup_error}")
+                logger.info(f"[Composio Upload] Failed to clean up temp file: {cleanup_error}")
