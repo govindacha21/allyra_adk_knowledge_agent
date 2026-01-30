@@ -184,11 +184,28 @@ def upload_file_to_cloud_storage(
                 "file": temp_file_path
             }
         elif provider == "sharepoint":
-            # SharePoint action expects "file" (not file_to_upload)
-            params = {
-                "file": temp_file_path,
-                "folder_relative_url": "/Shared Documents"
-            }
+            # SharePoint action expects FileUploadable dict (name, mimetype, s3key), not a path.
+            # Upload file to Composio's S3 first, then pass the returned descriptor.
+            try:
+                from composio.core.models._files import FileUploadable
+                file_uploadable = FileUploadable.from_path(
+                    client=composio.client,
+                    file=temp_file_path,
+                    tool="SHARE_POINT_UPLOAD_FILE",
+                    toolkit="SHARE_POINT",
+                )
+                params = {
+                    "file": file_uploadable.model_dump(),
+                    "folder_relative_url": "/Shared Documents"
+                }
+            except Exception as sharepoint_prep_err:
+                print(f"[Composio Upload] SharePoint FileUploadable.from_path failed: {sharepoint_prep_err}")
+                return {
+                    "success": False,
+                    "message": f"Failed to prepare file for SharePoint upload: {sharepoint_prep_err}",
+                    "cloud_url": None,
+                    "raw_response": None,
+                }
         
         # Execute the action using composio.tools.execute()
         print(f"[Composio Upload] Executing action with user_id: {user_id}")
