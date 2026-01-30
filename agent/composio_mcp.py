@@ -200,86 +200,15 @@ def upload_file_to_cloud_storage(
                 "file": temp_file_path
             }
         elif provider == "sharepoint":
-            logger.info("[SharePoint] Starting SharePoint upload parameter preparation")
-            logger.info(f"[SharePoint] temp_file_path={temp_file_path}, folder_relative_url=/Shared Documents")
-            # SharePoint action expects FileUploadable dict (name, mimetype, s3key), not a path.
-            # Upload file to Composio's S3 first, then pass the returned descriptor.
-            try:
-                from composio.core.models._files import FileUploadable
-                logger.info("[SharePoint] Calling FileUploadable.from_path( tool=SHARE_POINT_UPLOAD_FILE, toolkit=SHARE_POINT )")
-                file_uploadable = FileUploadable.from_path(
-                    client=composio.client,
-                    file=temp_file_path,
-                    tool="SHARE_POINT_UPLOAD_FILE",
-                    toolkit="SHARE_POINT",
-                )
-                file_dump = file_uploadable.model_dump()
-                logger.info(f"[SharePoint] FileUploadable.model_dump() keys: {list(file_dump.keys())}")
-                for k, v in file_dump.items():
-                    logger.info(f"[SharePoint] file param: {k}={v!r}")
-                params = {
-                    "file": file_dump,
-                    "folder_relative_url": "/Shared Documents"
-                }
-                logger.info(f"[SharePoint] Final params keys: {list(params.keys())}, folder_relative_url={params['folder_relative_url']}")
-            except Exception as sharepoint_prep_err:
-                logger.info(f"[SharePoint] FileUploadable.from_path failed: type={type(sharepoint_prep_err).__name__}, message={sharepoint_prep_err}")
-                import traceback
-                logger.info(f"[SharePoint] Traceback: {traceback.format_exc()}")
-                # Diagnose staging upload: Composio uploads file to presigned S3 URL; failure is often 413 or timeout
-                try:
-                    from composio.exceptions import ErrorUploadingFile as ComposioErrorUploadingFile
-                    if isinstance(sharepoint_prep_err, ComposioErrorUploadingFile):
-                        import hashlib
-                        import requests
-                        from pathlib import Path
-                        from composio.utils import mimetypes as composio_mimetypes
-                        _FILE_UPLOAD_PATH = "/api/v3/files/upload/request"
-                        _CHUNK = 1024 * 1024
-                        p = Path(temp_file_path)
-                        md5 = hashlib.md5()
-                        with p.open("rb") as fp:
-                            while True:
-                                chunk = fp.read(_CHUNK)
-                                if not chunk:
-                                    break
-                                md5.update(chunk)
-                        md5_hex = md5.hexdigest()
-                        mimetype = composio_mimetypes.guess(file=p)
-                        logger.info(f"[SharePoint] Diagnostic: file_size={p.stat().st_size}, md5={md5_hex}, mimetype={mimetype}")
-                        presigned_resp = composio.client.post(
-                            path=_FILE_UPLOAD_PATH,
-                            body={
-                                "md5": md5_hex,
-                                "filename": p.name,
-                                "mimetype": mimetype,
-                                "tool_slug": "SHARE_POINT_UPLOAD_FILE",
-                                "toolkit_slug": "SHARE_POINT",
-                            },
-                        )
-                        logger.info(f"[SharePoint] Diagnostic: presigned request response type={type(presigned_resp).__name__}, value={presigned_resp}")
-                        put_url = getattr(presigned_resp, "new_presigned_url", None) or (presigned_resp.get("new_presigned_url") if isinstance(presigned_resp, dict) else None)
-                        if put_url:
-                            logger.info(f"[SharePoint] Diagnostic: PUT to presigned URL (first 80 chars): {str(put_url)[:80]}...")
-                            with p.open("rb") as data:
-                                put_resp = requests.put(put_url, data=data, timeout=120)
-                            logger.info(f"[SharePoint] Diagnostic: PUT status_code={put_resp.status_code}, reason={put_resp.reason}")
-                            logger.info(f"[SharePoint] Diagnostic: PUT response body (first 500 chars): {put_resp.text[:500] if put_resp.text else '(empty)'}")
-                            if put_resp.status_code not in (200, 201, 204):
-                                logger.info(f"[SharePoint] Diagnostic: Full PUT response headers: {dict(put_resp.headers)}")
-                        else:
-                            logger.info(f"[SharePoint] Diagnostic: No new_presigned_url in presigned response")
-                except Exception as diag_err:
-                    logger.info(f"[SharePoint] Diagnostic failed: {type(diag_err).__name__}: {diag_err}")
-                    import traceback as tb2
-                    logger.info(f"[SharePoint] Diagnostic traceback: {tb2.format_exc()}")
-                return {
-                    "success": False,
-                    "message": f"Failed to prepare file for SharePoint upload: {sharepoint_prep_err}",
-                    "cloud_url": None,
-                    "raw_response": None,
-                }
-        
+            # Pass file path; composio.tools.execute() runs substitute_file_uploads() and calls
+            # FileUploadable.from_path() internally. Passing a pre-built dict causes TypeError
+            # because execute() expects a path and tries Path(file) on our dict.
+            logger.info("[SharePoint] Passing file path for Composio to convert (folder_relative_url=/Shared Documents)")
+            params = {
+                "file": temp_file_path,
+                "folder_relative_url": "/Shared Documents"
+            }
+
         # Execute the action using composio.tools.execute()
         logger.info(f"[Composio Upload] Executing action: slug={action_name}, user_id={user_id}")
         if provider == "sharepoint":
