@@ -10,7 +10,19 @@ from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnecti
 from config.config import COMPOSIO_API_KEY
 from tools.registry import get_all_toolkits, get_all_toolkit_objects
 
+# Use same logger name and config as main.py so SharePoint logs appear (same format, no duplicate handlers)
 logger = logging.getLogger("InfoFinder")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setLevel(logging.INFO)
+    _handler.setFormatter(logging.Formatter(
+        "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    ))
+    logger.addHandler(_handler)
+logger.propagate = False
+
 _composio_client: Composio | None = None
 
 
@@ -164,7 +176,9 @@ def upload_file_to_cloud_storage(
         }
     
     logger.info(f"[Composio Upload] provider={provider}, action={action_name}, user_id={user_id}, filename={filename}, size_bytes={len(file_content)}, content_type={content_type}")
-    
+    if provider == "sharepoint":
+        logger.info(f"[SharePoint] Upload flow started: filename={filename}, size_bytes={len(file_content)}, content_type={content_type}, user_id={user_id}")
+
     # Create a temporary file to store the content
     temp_file_path = None
     try:
@@ -322,7 +336,7 @@ def upload_file_to_cloud_storage(
                 if result_data.get('error') or result_data.get('successful') == False:
                     error_msg = result_data.get('error') or result_data.get('message', 'Upload failed')
                     if provider == "sharepoint":
-                        logger.info(f"[SharePoint] Upload failed: error_msg={error_msg}, full_result_data={result_data}")
+                        logger.info(f"[SharePoint] Upload failed (API): error_msg={error_msg}, status_code={result_data.get('status_code')}, result_data_keys={list(result_data.keys())}")
                     return {
                         "success": False,
                         "message": str(error_msg),
@@ -346,6 +360,8 @@ def upload_file_to_cloud_storage(
                 if provider == "sharepoint":
                     logger.info(f"[SharePoint] extracted cloud_url: {cloud_url}")
             
+            if provider == "sharepoint":
+                logger.info(f"[SharePoint] Upload succeeded: filename={filename}, cloud_url={cloud_url}")
             return {
                 "success": True,
                 "message": f"File '{filename}' uploaded successfully to {provider.replace('_', ' ').title()}",
@@ -365,7 +381,7 @@ def upload_file_to_cloud_storage(
     except Exception as e:
         logger.info(f"[Composio Upload] Exception: type={type(e).__name__}, message={str(e)}")
         if provider == "sharepoint":
-            logger.info(f"[SharePoint] Exception during upload: {e}")
+            logger.info(f"[SharePoint] Upload failed (exception): type={type(e).__name__}, message={str(e)}")
         import traceback
         logger.info(f"[Composio Upload] Traceback: {traceback.format_exc()}")
         return {

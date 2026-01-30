@@ -793,6 +793,7 @@ def download_file_from_url(url: str) -> tuple[Optional[bytes], str, str]:
         if not filename or filename == "uploaded_file":
             ext = ".pdf" if "pdf" in content_type else ".bin"
             filename = f"uploaded_file{ext}"
+        logger.info(f"[DOWNLOAD] Success: url={url[:80]}..., filename={filename}, size_bytes={len(content)}, content_type={content_type}")
         return content, filename, content_type
     except Exception as e:
         logger.warning(f"[DOWNLOAD] Failed to download from URL: {e}")
@@ -840,29 +841,37 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
             logger.info(f"[UPLOAD] Using pending file_url from previous message: {file_url[:80]}...")
 
     if file_url and file_url.startswith(("http://", "https://")):
-        logger.info(f"[UPLOAD] file_url present: {file_url[:80]}...")
+        logger.info(f"[UPLOAD] Entering upload flow: file_url={file_url[:80]}..., has_provider_config={has_provider_config}, allowed_providers={allowed_providers}, session_id_for_upload={session_id_for_upload}")
         if not has_provider_config or not allowed_providers:
+            logger.info("[UPLOAD] Skipping upload: no provider config or no allowed providers; returning 'connect provider' message")
             return ChatResponse(
                 response="No cloud storage connected. Please connect a provider first (e.g. via your organization settings), then try again.",
                 session_id=session_id_for_upload
             )
         # Use LLM to extract provider from query when both query and file_url are given
         extracted_provider = extract_provider_from_query(request.query) if request.query else None
+        logger.info(f"[UPLOAD] Extracted provider from query: {extracted_provider!r} (query={request.query!r})")
         if extracted_provider:
             if not is_provider_allowed(extracted_provider, allowed_providers):
                 allowed_list = ", ".join([p.title() for p in allowed_providers])
+                logger.info(f"[UPLOAD] Provider not allowed: extracted={extracted_provider}, allowed={allowed_providers}")
                 return ChatResponse(
                     response=f"Upload to {extracted_provider.replace('_', ' ').title()} is not available. Your organization allows: {allowed_list}. Please use one of these.",
                     session_id=session_id_for_upload
                 )
             # Download from URL and upload to cloud
+            logger.info(f"[UPLOAD] Downloading file from URL (provider={extracted_provider})...")
             from agent.composio_mcp import upload_file_to_cloud_storage
             content, filename, content_type = download_file_from_url(file_url)
             if content is None:
+                logger.info("[UPLOAD] Download failed: content is None")
                 return ChatResponse(
                     response="Could not download the file from the given URL. Please check the link and try again.",
                     session_id=session_id_for_upload
                 )
+            size_bytes = len(content)
+            logger.info(f"[UPLOAD] Downloaded: filename={filename}, size_bytes={size_bytes}, content_type={content_type}")
+            logger.info(f"[UPLOAD] Calling upload_file_to_cloud_storage(provider={extracted_provider}, filename={filename}, size_bytes={size_bytes}, user_id={user_id})")
             result = upload_file_to_cloud_storage(
                 user_id=user_id,
                 provider=extracted_provider,
@@ -870,13 +879,17 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
                 filename=filename,
                 content_type=content_type
             )
-            if result.get("success"):
+            success = result.get("success")
+            msg = result.get("message", "")
+            cloud_url = result.get("cloud_url")
+            logger.info(f"[UPLOAD] Result: success={success}, message={msg[:200] if msg else ''}..., cloud_url={cloud_url}")
+            if success:
                 if pending_key:
                     _pending_upload_file_url.pop(pending_key, None)  # clear so client doesn't need to send file again
-                msg = result.get("message", "File uploaded successfully.")
-                if result.get("cloud_url"):
-                    msg += f" Link: {result['cloud_url']}"
-                return ChatResponse(response=msg, session_id=session_id_for_upload)
+                out_msg = result.get("message", "File uploaded successfully.")
+                if cloud_url:
+                    out_msg += f" Link: {cloud_url}"
+                return ChatResponse(response=out_msg, session_id=session_id_for_upload)
             err_msg = result.get("message", "Upload failed. Please try again.")
             if "no connected account" in err_msg.lower() or "connectedaccountnotfound" in err_msg.lower():
                 provider_label = extracted_provider.replace("_", " ").title()
@@ -889,6 +902,7 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
         pending_key = f"{user_id}_{session_id_for_upload}"
         _pending_upload_file_url[pending_key] = file_url
         formatted = " or ".join([p.title() for p in allowed_providers])
+        logger.info(f"[UPLOAD] No provider in query; storing file_url for next message (pending_key={pending_key}), asking user to choose provider: {formatted}")
         return ChatResponse(
             response=f"Which provider should I use to upload this file? You have: {formatted}. Reply with the provider name, e.g. 'OneDrive' or 'Google Drive' (no need to send the file again).",
             session_id=session_id_for_upload
