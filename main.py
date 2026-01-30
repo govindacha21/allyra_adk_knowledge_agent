@@ -13,7 +13,7 @@ import base64
 from contextlib import asynccontextmanager
 from typing import Optional, List
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -90,6 +90,11 @@ _memory_service = None
 # Global Provider Configuration Cache
 # Maps "{user_id}_{organization_id}" -> {"providers": [...], "session_id": "..."}
 _provider_config_cache: dict = {}
+
+# Pending upload: when user says "upload" without provider we store file_url here;
+# on next request (no file_url) we use this if the user names a provider.
+# Key: "{user_id}_{session_id}", Value: file_url
+_pending_upload_file_url: dict = {}
 
 # --- Configuration Constants ---
 GOOGLE_CLOUD_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT")
@@ -249,6 +254,7 @@ class ChatRequest(BaseModel):
     user_id: str
     organization_id: str
     session_id: Optional[str] = None
+    file_url: Optional[str] = None  # S3 or other URL; when present, upload-to-cloud is handled via chat
 
 class ChatResponse(BaseModel):
     response: str
@@ -711,6 +717,94 @@ def check_provider_access(query: str, allowed_providers: list) -> tuple[bool, st
     return False, requested_provider, allowed_providers
 
 
+def normalize_provider_name(provider: str) -> str:
+    """Normalize provider string to canonical form: google_drive, onedrive, sharepoint."""
+    provider_lower = provider.lower().strip().replace("_", " ").replace("-", " ")
+    provider_mapping = {
+        "google drive": "google_drive",
+        "googledrive": "google_drive",
+        "gdrive": "google_drive",
+        "onedrive": "onedrive",
+        "one drive": "onedrive",
+        "sharepoint": "sharepoint",
+        "share point": "sharepoint",
+    }
+    return provider_mapping.get(provider_lower, provider_lower.replace(" ", "_"))
+
+
+def extract_provider_from_query(query: str) -> Optional[str]:
+    """
+    Use LLM to extract cloud storage provider from user query (e.g. OneDrive, Google Drive, SharePoint).
+    Returns canonical name: google_drive, onedrive, or sharepoint; or None if no provider mentioned.
+    """
+    if not query or not query.strip():
+        return None
+    try:
+        from google import genai
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        prompt = """From the user message below, extract ONLY the cloud storage provider name if they want to upload or use one.
+Allowed providers: Google Drive, OneDrive, SharePoint.
+Reply with exactly one of: google_drive, onedrive, sharepoint
+If no specific provider is mentioned, reply with: none
+
+User message:
+"""
+        result = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=prompt + query.strip()
+        )
+        text = (result.text or "").strip().lower()
+        if not text or text == "none":
+            return None
+        # Check onedrive/sharepoint before "drive" so "onedrive" isn't misclassified as google_drive
+        if "onedrive" in text or "one drive" in text:
+            return "onedrive"
+        if "sharepoint" in text or "share point" in text:
+            return "sharepoint"
+        if "google" in text or "drive" in text:
+            return "google_drive"
+        return None
+    except Exception as e:
+        logger.warning(f"[EXTRACT_PROVIDER] LLM extraction failed: {e}")
+        return None
+
+
+def download_file_from_url(url: str) -> tuple[Optional[bytes], str, str]:
+    """
+    Download file from URL (e.g. S3). Returns (content, filename, content_type).
+    On error, content is None and filename/content_type may be empty.
+    """
+    import requests
+    try:
+        resp = requests.get(url, timeout=120, stream=True)
+        resp.raise_for_status()
+        content = resp.content
+        content_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0].strip()
+        filename = "uploaded_file"
+        if "content-disposition" in resp.headers:
+            cd = resp.headers["content-disposition"]
+            if "filename=" in cd:
+                filename = cd.split("filename=")[-1].strip('"\' \n').strip()
+        if filename == "uploaded_file" and url:
+            from urllib.parse import urlparse, unquote
+            path = urlparse(url).path
+            if path and "/" in path:
+                filename = unquote(path.rsplit("/", 1)[-1]) or filename
+        if not filename or filename == "uploaded_file":
+            ext = ".pdf" if "pdf" in content_type else ".bin"
+            filename = f"uploaded_file{ext}"
+        return content, filename, content_type
+    except Exception as e:
+        logger.warning(f"[DOWNLOAD] Failed to download from URL: {e}")
+        return None, "", ""
+
+
+def is_provider_allowed(normalized_provider: str, allowed_providers: List[str]) -> bool:
+    """Check if normalized provider (google_drive/onedrive/sharepoint) is in allowed list."""
+    allowed_normalized = [normalize_provider_name(p) for p in allowed_providers]
+    return normalized_provider in allowed_normalized
+
+
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks):
     """
@@ -732,6 +826,73 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     # Get allowed providers for this user/organization
     allowed_providers, has_provider_config = get_allowed_providers(user_id, organization_id)
     logger.info(f"[PROVIDER] Has config: {has_provider_config}, Allowed: {allowed_providers}")
+    
+    # --- Upload from file_url (S3 URL): single chat endpoint handles upload ---
+    # Session id for this request (client must send same session_id on follow-up so we can find pending file_url)
+    session_id_for_upload = (request.session_id or "").strip() or generate_vertex_session_id()
+
+    file_url = (request.file_url or "").strip()
+    # If no file_url in request, check for pending upload from previous "Which provider?" step
+    pending_key = f"{user_id}_{session_id_for_upload}" if session_id_for_upload else None
+    if not file_url and pending_key:
+        file_url = _pending_upload_file_url.get(pending_key)
+        if file_url:
+            logger.info(f"[UPLOAD] Using pending file_url from previous message: {file_url[:80]}...")
+
+    if file_url and file_url.startswith(("http://", "https://")):
+        logger.info(f"[UPLOAD] file_url present: {file_url[:80]}...")
+        if not has_provider_config or not allowed_providers:
+            return ChatResponse(
+                response="No cloud storage connected. Please connect a provider first (e.g. via your organization settings), then try again.",
+                session_id=session_id_for_upload
+            )
+        # Use LLM to extract provider from query when both query and file_url are given
+        extracted_provider = extract_provider_from_query(request.query) if request.query else None
+        if extracted_provider:
+            if not is_provider_allowed(extracted_provider, allowed_providers):
+                allowed_list = ", ".join([p.title() for p in allowed_providers])
+                return ChatResponse(
+                    response=f"Upload to {extracted_provider.replace('_', ' ').title()} is not available. Your organization allows: {allowed_list}. Please use one of these.",
+                    session_id=session_id_for_upload
+                )
+            # Download from URL and upload to cloud
+            from agent.composio_mcp import upload_file_to_cloud_storage
+            content, filename, content_type = download_file_from_url(file_url)
+            if content is None:
+                return ChatResponse(
+                    response="Could not download the file from the given URL. Please check the link and try again.",
+                    session_id=session_id_for_upload
+                )
+            result = upload_file_to_cloud_storage(
+                user_id=user_id,
+                provider=extracted_provider,
+                file_content=content,
+                filename=filename,
+                content_type=content_type
+            )
+            if result.get("success"):
+                if pending_key:
+                    _pending_upload_file_url.pop(pending_key, None)  # clear so client doesn't need to send file again
+                msg = result.get("message", "File uploaded successfully.")
+                if result.get("cloud_url"):
+                    msg += f" Link: {result['cloud_url']}"
+                return ChatResponse(response=msg, session_id=session_id_for_upload)
+            err_msg = result.get("message", "Upload failed. Please try again.")
+            if "no connected account" in err_msg.lower() or "connectedaccountnotfound" in err_msg.lower():
+                provider_label = extracted_provider.replace("_", " ").title()
+                err_msg = f"Your {provider_label} account isn't connected yet. Please connect it (e.g. via your integration settings) and try again."
+            return ChatResponse(
+                response=err_msg,
+                session_id=session_id_for_upload
+            )
+        # User said "upload" without specifying provider: store file_url for next request, ask which provider
+        pending_key = f"{user_id}_{session_id_for_upload}"
+        _pending_upload_file_url[pending_key] = file_url
+        formatted = " or ".join([p.title() for p in allowed_providers])
+        return ChatResponse(
+            response=f"Which provider should I use to upload this file? You have: {formatted}. Reply with the provider name, e.g. 'OneDrive' or 'Google Drive' (no need to send the file again).",
+            session_id=session_id_for_upload
+        )
     
     # Check if the query is requesting a provider that's not allowed
     is_allowed, requested_provider, _ = check_provider_access(request.query, allowed_providers)
@@ -1044,206 +1205,6 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     logger.info(f"[COMPLETE] Returning response to client, session_id: {session_id}")
     logger.info("=" * 60)
     return ChatResponse(response=formatted_response, session_id=session_id)
-
-
-# --- Cloud Storage Upload Models ---
-
-class CloudUploadRequest(BaseModel):
-    """Request model for uploading files to cloud storage."""
-    user_id: str
-    organization_id: str
-    provider: str  # "google_drive", "onedrive", or "sharepoint"
-    index_to_knowledge_base: Optional[bool] = False  # Whether to also index the file for RAG
-
-
-class CloudUploadResponse(BaseModel):
-    """Response model for cloud upload."""
-    success: bool
-    provider: str
-    files_uploaded: List[dict]  # List of {filename, status, message, cloud_url}
-    message: str
-    session_id: str
-
-
-@app.post("/api/upload-to-cloud", response_model=CloudUploadResponse)
-async def upload_to_cloud_endpoint(
-    files: List[UploadFile] = File(...),
-    user_id: str = Form(...),
-    organization_id: str = Form(...),
-    provider: str = Form(...),
-    index_to_knowledge_base: bool = Form(default=False),
-    session_id: Optional[str] = Form(default=None),
-    background_tasks: BackgroundTasks = BackgroundTasks()
-):
-    """
-    Upload files to user's connected cloud storage (Google Drive, OneDrive, or SharePoint).
-    
-    This endpoint:
-    1. Accepts one or more files
-    2. Validates the user has access to the specified provider
-    3. Uploads each file to the user's connected cloud storage (root folder)
-    4. Optionally indexes the files to the Knowledge Base for RAG search
-    
-    Args:
-        files: List of files to upload
-        user_id: User identifier
-        organization_id: Organization identifier
-        provider: Target cloud storage ("google_drive", "onedrive", or "sharepoint")
-        index_to_knowledge_base: Whether to index uploaded files for RAG search
-        session_id: Optional session ID for continuity
-    
-    Returns:
-        CloudUploadResponse with upload results for each file
-    """
-    user_id = sanitize_vertex_id(user_id)
-    
-    # Normalize provider name
-    provider_lower = provider.lower().strip().replace("_", " ").replace("-", " ")
-    
-    # Map common variations to standard names
-    provider_mapping = {
-        "google drive": "google_drive",
-        "googledrive": "google_drive",
-        "gdrive": "google_drive",
-        "onedrive": "onedrive",
-        "one drive": "onedrive",
-        "sharepoint": "sharepoint",
-        "share point": "sharepoint",
-    }
-    
-    normalized_provider = provider_mapping.get(provider_lower, provider_lower.replace(" ", "_"))
-    
-    # Generate a simple session ID for response tracking (no Vertex AI session needed for direct uploads)
-    session_id = sanitize_vertex_id(session_id) if session_id else generate_vertex_session_id()
-    
-    logger.info("=" * 60)
-    logger.info(f"[CLOUD UPLOAD] Starting upload to {normalized_provider}")
-    logger.info(f"[CLOUD UPLOAD] User: {user_id} | Org: {organization_id}")
-    logger.info(f"[CLOUD UPLOAD] Files: {len(files)}")
-    
-    # Check provider access control
-    allowed_providers, has_provider_config = get_allowed_providers(user_id, organization_id)
-    
-    if has_provider_config:
-        # Normalize allowed providers for comparison
-        allowed_normalized = [p.lower().strip().replace("_", " ") for p in allowed_providers]
-        provider_allowed = any(
-            provider_lower in allowed or allowed in provider_lower
-            for allowed in allowed_normalized
-        )
-        
-        if not provider_allowed:
-            logger.warning(f"[CLOUD UPLOAD] Provider '{normalized_provider}' not allowed for user")
-            allowed_list = ", ".join([p.title() for p in allowed_providers])
-            return CloudUploadResponse(
-                success=False,
-                provider=normalized_provider,
-                files_uploaded=[],
-                message=f"Access denied. Your organization only allows uploads to: {allowed_list}. "
-                        f"Please contact your organization's owner to request access to {provider.title()}.",
-                session_id=session_id
-            )
-    
-    # Import direct upload function
-    from agent.composio_mcp import upload_file_to_cloud_storage
-    
-    # Process each file using DIRECT Composio API (bypasses LLM for speed)
-    files_uploaded = []
-    overall_success = True
-    
-    for file in files:
-        try:
-            # Read file content
-            content = await file.read()
-            filename = file.filename or "uploaded_file"
-            content_type = file.content_type or "application/octet-stream"
-            file_size = len(content)
-            
-            logger.info(f"[CLOUD UPLOAD] Processing: {filename} ({file_size} bytes, {content_type})")
-            
-            # Use direct Composio API upload (FAST - no LLM involved)
-            result = upload_file_to_cloud_storage(
-                user_id=user_id,
-                provider=normalized_provider,
-                file_content=content,
-                filename=filename,
-                content_type=content_type
-            )
-            
-            if result["success"]:
-                logger.info(f"[CLOUD UPLOAD] ✅ Successfully uploaded: {filename}")
-                files_uploaded.append({
-                    "filename": filename,
-                    "status": "success",
-                    "message": result["message"],
-                    "cloud_url": result.get("cloud_url")
-                })
-            else:
-                logger.warning(f"[CLOUD UPLOAD] ⚠️ Upload failed: {filename} - {result['message']}")
-                files_uploaded.append({
-                    "filename": filename,
-                    "status": "error",
-                    "message": result["message"][:500] if result["message"] else "Upload failed",
-                    "cloud_url": None
-                })
-                overall_success = False
-                
-            # Reset file position for potential re-read
-            await file.seek(0)
-            
-        except Exception as file_error:
-            logger.error(f"[CLOUD UPLOAD] Error processing file: {file_error}", exc_info=True)
-            files_uploaded.append({
-                "filename": file.filename or "unknown",
-                "status": "error",
-                "message": str(file_error)[:500],
-                "cloud_url": None
-            })
-            overall_success = False
-    
-    # Optionally index to knowledge base
-    if index_to_knowledge_base and any(f["status"] == "success" for f in files_uploaded):
-        logger.info("[CLOUD UPLOAD] Indexing uploaded files to Knowledge Base...")
-        for file_result in files_uploaded:
-            if file_result["status"] == "success" and file_result.get("cloud_url"):
-                try:
-                    # Use the indexing function
-                    from tools.gemini_rag import index_document_to_knowledge_base
-                    index_result = index_document_to_knowledge_base(
-                        file_path_or_url=file_result["cloud_url"],
-                        display_name=file_result["filename"],
-                        source=normalized_provider,
-                        user_id=user_id
-                    )
-                    logger.info(f"[CLOUD UPLOAD] Indexed {file_result['filename']}: {index_result[:100]}")
-                except Exception as index_error:
-                    logger.warning(f"[CLOUD UPLOAD] Failed to index {file_result['filename']}: {index_error}")
-    
-    # Memory consolidation
-    if _memory_service:
-        background_tasks.add_task(save_memory_background, session_id, user_id)
-    
-    # Build response message
-    success_count = sum(1 for f in files_uploaded if f["status"] == "success")
-    error_count = len(files_uploaded) - success_count
-    
-    if overall_success:
-        message = f"Successfully uploaded {success_count} file(s) to {normalized_provider.replace('_', ' ').title()}."
-    elif success_count > 0:
-        message = f"Partially completed: {success_count} file(s) uploaded, {error_count} failed."
-    else:
-        message = f"Upload failed. Please ensure you are connected to {normalized_provider.replace('_', ' ').title()} and try again."
-    
-    logger.info(f"[CLOUD UPLOAD] Completed: {message}")
-    logger.info("=" * 60)
-    
-    return CloudUploadResponse(
-        success=overall_success,
-        provider=normalized_provider,
-        files_uploaded=files_uploaded,
-        message=message,
-        session_id=session_id
-    )
 
 
 if __name__ == "__main__":

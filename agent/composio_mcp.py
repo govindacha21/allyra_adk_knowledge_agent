@@ -190,13 +190,23 @@ def upload_file_to_cloud_storage(
         
         # Execute the action using composio.tools.execute()
         print(f"[Composio Upload] Executing action with user_id: {user_id}")
-        result = composio.tools.execute(
-            slug=action_name,
-            arguments=params,
-            user_id=user_id,
-            dangerously_skip_version_check=True
-        )
-        
+        try:
+            result = composio.tools.execute(
+                slug=action_name,
+                arguments=params,
+                user_id=user_id,
+                dangerously_skip_version_check=True
+            )
+        except Exception as api_err:
+            err_str = str(api_err)
+            if "no connected account" in err_str.lower() or "connectedaccountnotfound" in err_str.lower():
+                return {
+                    "success": False,
+                    "message": "No connected account found for this provider. Please connect your account and try again.",
+                    "cloud_url": None,
+                    "raw_response": None,
+                }
+            raise
         print(f"[Composio Upload] Raw result: {result}")
         
         # Parse the result
